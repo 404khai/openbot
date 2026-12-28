@@ -79,6 +79,7 @@ import { createOpenBotLogger, toLogValue } from "@openbot/logging";
 import { Effect, Result, Semaphore, Stream } from "effect";
 import { isPreviewOf, previewText } from "./agent/preview-text";
 import { ProfileCreationRecovery } from "./agent/profile-creation-recovery";
+import { STUDIO_APP_DATA_FOLDER, StudioAppData } from "./agent/studio-app-data";
 import { StudioHistory } from "./agent/studio-history";
 import { isEmptyStoredFile, isHeldTargetError, parseStoredJson, writeFileAtomically } from "./atomic-json-file";
 import { automationRoot } from "./automation-command";
@@ -261,6 +262,7 @@ export class AgentStore {
   readonly mcpRoot: string;
   readonly #profileCreationRecovery: ProfileCreationRecovery;
   readonly studioHistory: StudioHistory;
+  readonly studioAppData: StudioAppData;
   readonly leftFolders: LeftAgentFolders;
   readonly #database: OpenBotDatabase;
   #state: StoredState = { version: 2, examplesInitialized: false, agents: [] };
@@ -297,6 +299,7 @@ export class AgentStore {
       (id) => this.get(id),
       () => this.#agentDefaults().commitCoAuthor,
     );
+    this.studioAppData = new StudioAppData(join(userDataPath, STUDIO_APP_DATA_FOLDER));
     this.leftFolders = new LeftAgentFolders(join(userDataPath, LEFT_AGENT_FOLDERS));
     this.#profileCreationRecovery = new ProfileCreationRecovery(
       join(userDataPath, "agent-profile-creations"),
@@ -1172,11 +1175,13 @@ export class AgentStore {
     try {
       yield* storedIO(() => rm(this.#duplicationMarkerPath(id), { force: true }));
       yield* this.studioHistory.remove(id);
+      yield* this.studioAppData.remove(id);
       const remaining = this.#state.agents.filter((candidate) => candidate.id !== id);
       this.#database.hardDeleteAgent(`agents:hard-delete:${randomUUID()}`, id, agent?.threadId ?? null, remaining);
       this.#state.agents = remaining;
       return agent ? { ...agent } : null;
     } catch (cause) {
+      this.studioAppData.reopen(id);
       return yield* new StoredStateFailure({ cause });
     }
   });
