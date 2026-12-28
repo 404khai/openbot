@@ -778,6 +778,8 @@ const NO_VERDICT: FinishCheckOutcome = { kind: "noVerdict" };
 
 const WAITS_FOR_USER: FinishCheckOutcome = { kind: "waitsForUser" };
 
+type MissingAnswer = "report" | "answer" | "answerAfterTeammateReply";
+
 interface HeldNoAnswerNotice {
   provider: AgentProviderId;
   model: string | null;
@@ -2696,6 +2698,7 @@ export class TurnLifecycle {
     turnId: string,
     source: AgentClient,
     compactionFailure: string | null,
+    mayBeFinished: boolean,
   ): boolean {
     const running = this.#runningTurns.get(turnId);
     if (
@@ -2794,19 +2797,21 @@ export class TurnLifecycle {
       });
       return false;
     }
-    const fullSession = this.#runsAgainAfterFullSession(source, snapshot.threadId, deliveries, compactionFailure);
+    const fullSession = this.#runsAgainAfterFullSession(
+      agentId,
+      turnId,
+      source,
+      snapshot.threadId,
+      deliveries,
+      compactionFailure,
+    );
     if (running.acted) {
-      if (fullSession) return this.#failOnFullSession(agentId, turnId, source, compactionFailure);
-      if (notesSteps)
-        this.#noteNoAnswerAfterSteps(
-          agentId,
-          threadId,
-          turnId,
-          source,
-          deliveries,
-          messages,
-          running.workedBesidesReaction,
-        );
+      const missing = notesSteps
+        ? this.#missingAnswerAfterSteps(agentId, threadId, turnId, deliveries, messages, running.workedBesidesReaction)
+        : null;
+      if (fullSession && (missing || !mayBeFinished))
+        return this.#failOnFullSession(agentId, turnId, source, compactionFailure);
+      if (missing) this.#noteNoAnswerAfterSteps(agentId, threadId, turnId, source, messages, missing);
       return false;
     }
     if (deliveries.every((delivery) => this.#endsWithoutReply(agentId, delivery))) {
@@ -2862,6 +2867,8 @@ export class TurnLifecycle {
   }
 
   #runsAgainAfterFullSession(
+    agentId: string,
+    turnId: string,
     source: AgentClient,
     publicThreadId: string | null,
     deliveries: readonly DeliveryContext[],
@@ -2871,7 +2878,10 @@ export class TurnLifecycle {
       compactionFailure !== null &&
       continuesInNewSession(source.provider, refusedSessionFailure(source.provider, compactionFailure)) &&
       (this.#conversation.isTaskThread(publicThreadId) || !this.#conversation.isExecutionThread(publicThreadId)) &&
-      deliveries.every(({ channelId, delivery }) => channelId === undefined && !this.#refusedRetries.has(delivery.id))
+      deliveries.every(
+        ({ channelId, delivery }) => channelId === undefined && !this.#refusedRetries.has(delivery.id),
+      ) &&
+      deliveries.some(({ delivery }) => !this.#answeredInTurn(agentId, turnId, delivery))
     );
   }
 
@@ -2996,19 +3006,16 @@ export class TurnLifecycle {
     return true;
   }
 
-  #noteNoAnswerAfterSteps(
+  #missingAnswerAfterSteps(
     agentId: string,
     threadId: string,
     turnId: string,
-    source: AgentClient,
     deliveries: readonly DeliveryContext[],
-    messages: ConversationMessage[],
+    messages: readonly ConversationMessage[],
     workedBesidesReaction: boolean,
-  ): void {
-    if (routineRunTurn(deliveries)) {
-      this.#noteRunWithoutReport(agentId, threadId, turnId, source, deliveries, messages);
-      return;
-    }
+  ): MissingAnswer | null {
+    if (routineRunTurn(deliveries))
+      return this.#runMissesReport(agentId, threadId, turnId, deliveries, messages) ? "report" : null;
     const inTask = this.#conversation.isTaskThread(this.#conversation.publicThreadId(agentId, threadId));
     const ownRequest = deliveries.every(
       ({ delivery, channelId }) =>
@@ -3031,28 +3038,42 @@ export class TurnLifecycle {
           ({ delivery }) => this.#mailbox.reactionFor(agentId, delivery.id, { kind: "agent", agentId }) !== null,
         ))
     )
+      return null;
+    return afterTeammateReply ? "answerAfterTeammateReply" : "answer";
+  }
+
+  #noteNoAnswerAfterSteps(
+    agentId: string,
+    threadId: string,
+    turnId: string,
+    source: AgentClient,
+    messages: ConversationMessage[],
+    missing: MissingAnswer,
+  ): void {
+    if (missing === "report") {
+      this.#noteRunWithoutReport(agentId, turnId, source);
       return;
+    }
     logger.info("A turn ended with no answer after its steps.", { agentId, turnId, provider: source.provider });
-    if (inTask) {
+    if (this.#conversation.isTaskThread(this.#conversation.publicThreadId(agentId, threadId))) {
       this.#addNoAnswerNotice(turnId, source.provider, messages);
       return;
     }
     keepBounded(this.#heldNoAnswerNotices, turnId, {
       provider: source.provider,
       model: this.#hooks.turnModel(agentId, turnId),
-      afterTeammateReply,
+      afterTeammateReply: missing === "answerAfterTeammateReply",
     });
   }
 
-  #noteRunWithoutReport(
+  #runMissesReport(
     agentId: string,
     threadId: string,
     turnId: string,
-    source: AgentClient,
     deliveries: readonly DeliveryContext[],
     messages: readonly ConversationMessage[],
-  ): void {
-    if (
+  ): boolean {
+    return !(
       this.#noUpdateTurns.has(turnId) ||
       this.#reportsFailure(turnId) ||
       !deliveries.every(
@@ -3061,8 +3082,10 @@ export class TurnLifecycle {
       messages.some((message) => message.turnId === turnId && showsResult(message)) ||
       this.#runOutcome(turnId, deliveries) !== null ||
       this.#runDeliveredOrWaits(agentId, threadId, turnId, deliveries, messages)
-    )
-      return;
+    );
+  }
+
+  #noteRunWithoutReport(agentId: string, turnId: string, source: AgentClient): void {
     logger.info("A routine run ended with no report after its steps.", { agentId, turnId, provider: source.provider });
     this.#reportedFailures.set(
       turnId,
@@ -4167,7 +4190,14 @@ export class TurnLifecycle {
           reported === "completed" &&
           turn?.handledCommand !== true &&
           ((turn?.modelAnswered !== true && this.#channelPromptBlocked(agentId, threadId, turnId, source)) ||
-            this.#holdNoAnswer(agentId, threadId, turnId, source, getString(turn, "compactionFailure")));
+            this.#holdNoAnswer(
+              agentId,
+              threadId,
+              turnId,
+              source,
+              getString(turn, "compactionFailure"),
+              turn?.mayBeFinished === true,
+            ));
         const status =
           ((reported === "failed" && this.#quietEmptyAnswers.has(turnId)) ||
             (reported === "interrupted" && this.#quietStops.has(turnId))) &&
