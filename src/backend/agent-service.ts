@@ -10013,6 +10013,10 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#reader.readFor(agentId, memberId).pipe(toLifecycleFailed("readConversationFor"));
   }
 
+  readConversationHeaderFor(agentId: string) {
+    return this.#reader.readHeaderFor(agentId).pipe(toLifecycleFailed("readConversationHeaderFor"));
+  }
+
   readConversationMetadataFor(agentId: string, memberId: string, options: ConversationMarkerExclusions) {
     return this.#reader
       .readMetadataFor(agentId, memberId, options)
