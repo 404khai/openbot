@@ -82,6 +82,7 @@ import { createAgentEventSounds } from "./agent-event-sounds";
 import {
   attentionAgentId,
   attentionEventKey,
+  channelTurnsByAgent,
   keepEqualList,
   keepEqualRecord,
   reconcileAttentionApprovals,
@@ -171,6 +172,7 @@ export function AgentEventBridge() {
     setUsageLimits,
     setSilentTurns,
     setSubagentTurns,
+    setChannelTurns,
     setBackgroundWork,
     setUsageLimitedModels,
     setFailedModels,
@@ -734,6 +736,7 @@ export function AgentEventBridge() {
         Object.fromEntries((snapshot.subagentTurns ?? []).map((turn) => [turn.agentId, turn.turnId])),
       ),
     );
+    setChannelTurns((current) => keepEqualRecord(current, channelTurnsByAgent(snapshot.channelTurns)));
     setBackgroundWork((current) =>
       keepEqualRecord(
         current,

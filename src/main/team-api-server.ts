@@ -46,6 +46,7 @@ import {
   AGENT_BACKUP_SWITCH_PERCENT_CAPABILITY,
 } from "@openbot/contracts/team-protocol/agent-backup-models-v1";
 import { AGENT_BUILTIN_MEMORY_CAPABILITY } from "@openbot/contracts/team-protocol/agent-builtin-memory-v1";
+import { AGENT_CHANNEL_TURNS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-channel-turns-v1";
 import { AGENT_COLORS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-colors-v1";
 import { AGENT_COMPACTION_SIZE_CAPABILITY } from "@openbot/contracts/team-protocol/agent-compaction-size-v1";
 import { AGENT_DEFAULTS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-defaults-v1";
@@ -2601,6 +2602,7 @@ export class TeamApiServer {
         planSteps: capabilities.has(AGENT_PLAN_STEPS_CAPABILITY),
         workingAgents: capabilities.has(AGENT_WORKING_LIST_CAPABILITY),
         silentTurns: capabilities.has(WORK_RECOVERY_CAPABILITY),
+        channelTurns: capabilities.has(AGENT_CHANNEL_TURNS_CAPABILITY),
         usageTertiary: capabilities.has(TEAM_USAGE_TERTIARY_CAPABILITY),
         usageGroups: capabilities.has(TEAM_USAGE_GROUPS_CAPABILITY),
         usageReadFailed: capabilities.has(TEAM_USAGE_READ_FAILED_CAPABILITY),
@@ -5091,6 +5093,7 @@ const EVENT_ENCODING_CAPABILITIES = [
   AGENT_PLAN_STEPS_CAPABILITY,
   AGENT_WORKING_LIST_CAPABILITY,
   WORK_RECOVERY_CAPABILITY,
+  AGENT_CHANNEL_TURNS_CAPABILITY,
   TEAM_USAGE_GROUPS_CAPABILITY,
   TEAM_USAGE_READ_FAILED_CAPABILITY,
   TEAM_USAGE_READ_FAILED_REASON_CAPABILITY,

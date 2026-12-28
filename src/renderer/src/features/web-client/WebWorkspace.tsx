@@ -412,7 +412,7 @@ import {
   readableAgentError,
   remoteAgentError,
 } from "../agents/agent-error-text";
-import { keepEqualRecord } from "../agents/agent-runtime-snapshot";
+import { channelWorkFor, keepEqualRecord } from "../agents/agent-runtime-snapshot";
 import {
   agentTakeoverTabIds,
   createNewestThreadLoading,
@@ -3177,6 +3177,10 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
         );
     },
   );
+  const selectedChannelWork = createMemo(() => {
+    const agentId = workspace.state.selectedId;
+    return channelWorkFor(agentId ? workspace.state.channelTurns[agentId] : undefined, channels.state.channels);
+  });
   const sidebarActivity = createMemo(() => {
     const agentThreads = new Map(
       [...workspace.state.agents, ...workspace.state.studioProjects].map((agent) => [agent.id, agent.threadId]),
@@ -5726,6 +5730,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                   settingsRequest={settingsRequest()}
                   messageFocusRequest={messageFocusRequest()}
                   queue={workspace.state.selectedId ? workspace.state.queues[workspace.state.selectedId] : undefined}
+                  channelWork={selectedChannelWork()}
                   browserRuntime={workspace.runtime.browser}
                   browserTabs={workspace.state.browserTabs}
                   activeBrowserTabId={workspace.state.activeBrowserTabId}

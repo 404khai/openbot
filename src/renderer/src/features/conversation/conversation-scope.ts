@@ -723,6 +723,7 @@ export function createConversationViewScope(props: ConversationProps) {
   });
   const {
     renderedAgentActivity,
+    mainChatActivityShown,
     activeStepActivity,
     thinkingAfterStep,
     agentActivitySpaceReserved,
@@ -3983,6 +3984,7 @@ export function createConversationViewScope(props: ConversationProps) {
     answerBrowserHttpSignIn,
     removeAttachment,
     renderedAgentActivity,
+    mainChatActivityShown,
     activeStepActivity,
     thinkingAfterStep,
     providerSilentMinutes,

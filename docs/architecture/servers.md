@@ -1600,6 +1600,18 @@ The sidebar and the avatars of the desktop, the web client and the phone show th
 as working. When the field is present, a client does not put work outside the agent's own chat into
 that chat. A host without the capability never sends it, so a client shows what it showed before.
 
+### Channel turns
+
+`agent-channel-turns-v1` (protocol 10) tells a client that an agent works on a channel task (see
+`team-protocol/agent-channel-turns-v1.ts`). It adds `channelTurns` beside the frozen keys of the
+`snapshot` of the `runtime-snapshot` event: one entry for each running channel turn, with `botId`,
+`channelId`, `threadId` and `turnId`. `workingAgents` says only that an agent works, and `channelTurns`
+says in which channel. The backend sends a new runtime snapshot when a channel turn starts or ends,
+also when the agent works in another chat at the same time. The host adds the field only for a
+connection that advertises the capability, and filters it by agent as the rest of the snapshot, as it
+does for the `channel-task` queue hold. Only a client sends this name. A client shows "Working in" with
+the first channel of the agent that is in its own channel list. An older host never sends the field.
+
 ### Queue window
 
 `queue-window-v1` keeps the queue snapshot of a long-lived agent inside one WebRTC frame. The

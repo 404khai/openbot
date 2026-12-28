@@ -10007,14 +10007,14 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return new Set(this.listAgents().flatMap(({ id }) => (working.has(id) ? [id] : [])));
   }
 
-  #announceWorkingAgents(clientsMissedStart: boolean): void {
+  #announceWorkingAgents(clientsMissedStart: boolean, channelTurnChanged = false): void {
     if (this.#stopping) return;
     const working = this.#workingAgentIds();
     const stopped = [...this.#announcedWorkingAgentIds, ...this.#readWorkingAgentIds].some(
       (agentId) => !working.has(agentId),
     );
     const started = clientsMissedStart && [...working].some((agentId) => !this.#announcedWorkingAgentIds.has(agentId));
-    if (stopped || started) this.#emitRuntimeSnapshot();
+    if (stopped || started || channelTurnChanged) this.#emitRuntimeSnapshot();
   }
 
   #runsTurn(agentId: string): boolean {
@@ -13283,6 +13283,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       this.#steerAfterTurnStart(event.agentId, event.threadId);
     }
     if (event.type === "turn-completed") this.#sessionSettings?.turnCompleted(event.agentId);
+    const channelTurnChanged =
+      (event.type === "turn-started" || event.type === "turn-completed") &&
+      this.#conversation.channelForThread(event.threadId) !== null;
     const keptFromAgentChat = this.channels?.event(event) || this.messaging?.event(event, this.#scope);
     const keptByThread = !keptFromAgentChat && this.#tasks?.event(event);
     const keptFromClients = keptFromAgentChat || keptByThread;
@@ -13301,7 +13304,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ),
       );
     if (event.type === "turn-started" || event.type === "turn-completed" || event.type === "queue-changed")
-      this.#announceWorkingAgents(keptFromClients === true && event.type === "turn-started");
+      this.#announceWorkingAgents(keptFromClients === true && event.type === "turn-started", channelTurnChanged);
     if (keptFromClients) return;
     if (event.type === "status") this.#providerStatusChanged(event.status);
     if (event.type === "status" || event.type === "agents-changed") this.#announcePoolRoom();

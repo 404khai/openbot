@@ -254,6 +254,7 @@ export function ConversationTimeline() {
     reactToMessage,
     withPendingReaction,
     renderedAgentActivity,
+    mainChatActivityShown,
     activeStepActivity,
     thinkingAfterStep,
     providerOffline,
@@ -968,7 +969,7 @@ export function ConversationTimeline() {
     !props.activeTurnId &&
     presentedQueueDeliveries().length === 0 &&
     !(props.queue?.welcome && props.queue.agentId === props.agent?.id) &&
-    !renderedAgentActivity() &&
+    !mainChatActivityShown() &&
     !props.prompt &&
     !props.firstChat
       ? props.agent
@@ -976,7 +977,7 @@ export function ConversationTimeline() {
   );
   const firstTaskArrival = createFirstTaskArrival({
     agentId: () => props.agent?.id,
-    working: () => Boolean(renderedAgentActivity()),
+    working: mainChatActivityShown,
     finished: () => {
       const latest = timelineMessages().at(-1);
       return Boolean(latest && (latest.author !== "you" || pendingSendFor(latest.id)?.state === "failed"));
