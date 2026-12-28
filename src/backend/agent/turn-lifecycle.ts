@@ -14,6 +14,7 @@ import {
   type BrowserControlState,
   type BrowserTab,
   CONVERSATION_PLAN_ITEM_TYPE,
+  CONVERSATION_SUBAGENT_LIMIT,
   CONVERSATION_SUBAGENTS_ITEM_TYPE,
   CONVERSATION_TRACE_TEXT_LIMIT,
   type ConversationMessage,
@@ -229,6 +230,7 @@ import { StoppedPrograms } from "./stopped-programs";
 import {
   codexSubagentStatus,
   endCodexChild,
+  endedSubagentsFromNotification,
   foldCodexChildItem,
   foldCodexSubagentActivity,
   foldCodexSubagentItem,
@@ -291,6 +293,7 @@ const logger = createOpenBotLogger("turn-lifecycle");
 const turnMetrics = createOpenBotLogger("provider-turn");
 const RETRY_NOTICE_ATTEMPTS = 3;
 const UNLINKED_CODEX_CHILD_USAGE_LIMIT = 64;
+const LEFT_SUBAGENT_LIMIT = 256;
 const RETRY_COUNTS = /\b(\d+)\/(\d+)\s*$/u;
 
 function onStartedModel(agent: AgentSummary, params: unknown): AgentSummary {
@@ -829,6 +832,12 @@ interface CodexChildOwner {
   endsWithoutReport: number;
 }
 
+interface LeftSubagent {
+  agentId: string;
+  turnId: string;
+  row: ConversationSubagent;
+}
+
 interface LimitFailure extends UsageLimitKey {
   turnId: string;
   startedModel: string;
@@ -1038,6 +1047,7 @@ export class TurnLifecycle {
   readonly #codexChildTurns = new Map<string, { turnId: string; client: AgentClient }>();
   readonly #subagentTurns = new Map<string, Set<string>>();
   readonly #subagentThreads = new Map<string, string>();
+  readonly #leftSubagents = new Map<string, LeftSubagent>();
   readonly #waitingThreads = new Map<string, { agentId: string; client: AgentClient; since: number }>();
   readonly #archivableRoutineSessions = new Set<string>();
 
@@ -1166,6 +1176,7 @@ export class TurnLifecycle {
     for (const [childId, parent] of this.#codexChildren)
       if (parent.agentId === agentId) this.#codexChildren.delete(childId);
     for (const [childId, owner] of this.#codexOwners) if (owner.agentId === agentId) this.#codexOwners.delete(childId);
+    for (const [id, left] of this.#leftSubagents) if (left.agentId === agentId) this.#leftSubagents.delete(id);
     for (const [childId, parent] of this.#codexChildUsage)
       if (parent.agentId === agentId) this.#codexChildUsage.delete(childId);
     for (const notes of [this.#stopNotes, this.#movedWorkNotes])
@@ -1816,6 +1827,7 @@ export class TurnLifecycle {
         snapshot.messages.find((candidate) => candidate.id === id) ??
         this.#store.database.readConversationMessages(agentId, snapshot.threadId, [id])[0];
       const subagents = structuredClone(message?.subagents);
+      stopRunningSubagents(this.#hiddenRunning(turnId), now, { background: true });
       if (subagents && stopRunningSubagents(subagents, now, { background: true }))
         this.#applySubagents(agentId, externalThreadId, turnId, subagents);
       else if (this.#trackSubagents(agentId, turnId, subagents)) this.#hooks.emitRuntimeSnapshot();
@@ -4132,7 +4144,8 @@ export class TurnLifecycle {
         if (!change) return;
         const { turnId, subagents } = change;
         const resumed = isRecord(params) && Array.isArray(params.resumed) ? params.resumed.filter(isString) : [];
-        this.#applySubagents(agentId, threadId, turnId, subagents, new Set(resumed));
+        const ended = endedSubagentsFromNotification(params);
+        this.#applySubagents(agentId, threadId, turnId, subagents, { resumed: new Set(resumed), ended });
         if (this.#subagentTurns.get(agentId)?.has(turnId)) this.#subagentThreads.set(turnId, threadId);
         return;
       }
@@ -5999,7 +6012,8 @@ export class TurnLifecycle {
       const working = new Set(
         keepsHelpers ? this.#workingCodexChildren(turnId).map(({ threadId: child }) => child) : [],
       );
-      stopRunningSubagents(subagents?.subagents, new Date().toISOString(), { background: false, keep: working });
+      for (const rows of [subagents?.subagents, this.#hiddenRunning(turnId)])
+        stopRunningSubagents(rows, new Date().toISOString(), { background: false, keep: working });
       if (this.#trackSubagents(agentId, turnId, subagents?.subagents)) this.#hooks.emitRuntimeSnapshot();
       if (transientRoutine && !this.#subagentsWork(agentId, turnId)) this.#archivableRoutineSessions.add(threadId);
       for (const [childId, parent] of this.#codexChildren)
@@ -7117,7 +7131,8 @@ export class TurnLifecycle {
       for (const message of closed.messages) {
         if (message.status !== "streaming") continue;
         if (message.turnId !== turnId && this.#itemTurns.get(message.id) !== turnId) continue;
-        stopRunningSubagents(message.subagents, now, { background: false });
+        for (const rows of [message.subagents, this.#hiddenRunning(turnId)])
+          stopRunningSubagents(rows, now, { background: false });
         if (message.subagents && this.#trackSubagents(agentId, turnId, message.subagents))
           this.#hooks.emitRuntimeSnapshot();
         message.status = status;
@@ -8037,8 +8052,15 @@ export class TurnLifecycle {
             .readConversationMessagesOfItemType(agentId, snapshot.threadId, CONVERSATION_SUBAGENTS_ITEM_TYPE)
             .find(shows)
         : undefined);
-    if (!message?.turnId || !message.subagents) return null;
-    return { turnId: message.turnId, subagents: mergeResumedSubagents(message.subagents, resumed) };
+    if (message?.turnId && message.subagents)
+      return { turnId: message.turnId, subagents: mergeResumedSubagents(message.subagents, resumed) };
+    const left =
+      resumed.map(({ id }) => this.#leftSubagent(agentId, id)).find((candidate) => candidate !== undefined) ??
+      this.#savedLeftSubagent(agentId, snapshot.threadId, resumed);
+    if (!left) return null;
+    const rows = [...this.#subagentRows(agentId, threadId, left.turnId), left.row];
+    const subagents = clampConversationSubagents(mergeResumedSubagents(rows, resumed));
+    return subagents && { turnId: left.turnId, subagents };
   }
 
   #applySubagents(
@@ -8046,7 +8068,15 @@ export class TurnLifecycle {
     threadId: string,
     turnId: string,
     subagents: ConversationSubagent[],
-    resumed: ReadonlySet<string> = new Set(),
+    {
+      resumed,
+      ended,
+      hidden,
+    }: {
+      resumed?: ReadonlySet<string>;
+      ended?: readonly ConversationSubagent[] | undefined;
+      hidden?: readonly ConversationSubagent[];
+    } = {},
   ): void {
     const snapshot = this.#conversation.ensureSnapshot(agentId, threadId);
     const id = `${turnId}:subagents`;
@@ -8065,6 +8095,10 @@ export class TurnLifecycle {
       this.trackItem(id, turnId);
     }
     const previous = message.subagents;
+    const before = new Map(previous?.map((subagent) => [subagent.id, subagent.status]));
+    const justEnded =
+      ended ??
+      subagents.filter(({ id, status }) => status !== "running" && (before.get(id) ?? "running") === "running");
     if (
       ![...this.#runningTurns.values()].some(
         (running) =>
@@ -8073,29 +8107,24 @@ export class TurnLifecycle {
       )
     ) {
       const key = `${agentId}\u0000${snapshot.threadId}`;
-      for (const subagent of subagents)
-        if (
-          subagent.background &&
-          !resumed.has(subagent.id) &&
-          subagent.status !== "running" &&
-          previous?.find((candidate) => candidate.id === subagent.id)?.status === "running"
-        )
+      for (const subagent of justEnded)
+        if (subagent.background && !resumed?.has(subagent.id))
           this.#unreadReports.set(key, (this.#unreadReports.get(key) ?? new Map()).set(subagent.id, turnId));
     }
+    this.#keepLeftSubagents(agentId, turnId, subagents, hidden ?? [...(previous ?? []), ...justEnded]);
     message.itemType = CONVERSATION_SUBAGENTS_ITEM_TYPE;
     message.text = conversationSubagentsText(subagents);
     message.subagents = subagents;
-    if (previous && subagentStates(previous) === subagentStates(subagents)) {
+    if (previous && subagentStates(previous) === subagentStates(subagents))
       this.#conversation.emitReplacedMessage(snapshot, id, "turn.subagents-updated");
-      return;
+    else {
+      this.#conversation.emitConversation(snapshot);
+      if (this.#trackSubagents(agentId, turnId, subagents)) this.#hooks.emitRuntimeSnapshot();
     }
-    this.#conversation.emitConversation(snapshot);
-    if (this.#trackSubagents(agentId, turnId, subagents)) this.#hooks.emitRuntimeSnapshot();
     const publicThreadId = snapshot.threadId;
     if (!publicThreadId) return;
-    const failedBefore = new Set(previous?.filter((subagent) => subagent.status === "failed").map(({ id }) => id));
-    for (const subagent of subagents)
-      if (subagent.status === "failed" && !failedBefore.has(subagent.id))
+    for (const subagent of justEnded)
+      if (subagent.status === "failed")
         this.#hooks.emit({
           type: "subagent-failed",
           agentId,
@@ -8104,6 +8133,72 @@ export class TurnLifecycle {
           subagentId: subagent.id,
           title: subagent.title,
         });
+  }
+
+  #hiddenRunning(turnId: string): ConversationSubagent[] {
+    return [...this.#leftSubagents.values()]
+      .filter((left) => left.turnId === turnId && left.row.status === "running")
+      .map(({ row }) => row);
+  }
+
+  #withHiddenRunning(turnId: string, card: readonly ConversationSubagent[]): readonly ConversationSubagent[] {
+    const hidden = this.#hiddenRunning(turnId);
+    if (hidden.length === 0) return card;
+    return [...card, ...hidden].sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt));
+  }
+
+  #applyCodexRows(
+    { agentId, threadId, turnId }: CodexSubagentParent,
+    before: readonly ConversationSubagent[],
+    rows: readonly ConversationSubagent[],
+  ): void {
+    const shown = clampConversationSubagents(rows);
+    if (!shown) return;
+    const endedBefore = new Set(before.filter(({ status }) => status !== "running").map(({ id }) => id));
+    const ended = rows.filter(({ id, status }) => status !== "running" && !endedBefore.has(id));
+    const shownIds = new Set(shown.map(({ id }) => id));
+    const hidden = rows.filter(({ id }) => !shownIds.has(id));
+    this.#applySubagents(agentId, threadId, turnId, shown, { ended, hidden });
+  }
+
+  #savedLeftSubagent(
+    agentId: string,
+    threadId: string | null,
+    resumed: readonly ConversationSubagent[],
+  ): LeftSubagent | undefined {
+    if (!threadId) return undefined;
+    const cards = this.#store.database.readConversationMessagesOfItemType(
+      agentId,
+      threadId,
+      CONVERSATION_SUBAGENTS_ITEM_TYPE,
+    );
+    for (const { turnId, subagents } of cards.reverse()) {
+      if (!turnId || subagents?.length !== CONVERSATION_SUBAGENT_LIMIT) continue;
+      const steps = this.#store.database.readTurnTrace(threadId, turnId)?.steps ?? [];
+      const row = resumed.find(({ id }) => steps.some((step) => step.id === id));
+      if (row) return { agentId, turnId, row };
+    }
+    return undefined;
+  }
+
+  #keepLeftSubagents(
+    agentId: string,
+    turnId: string,
+    shown: readonly ConversationSubagent[],
+    known: readonly ConversationSubagent[],
+  ): void {
+    for (const { id } of [...shown, ...known]) this.#leftSubagents.delete(id);
+    const shownIds = new Set(shown.map(({ id }) => id));
+    for (const row of known) if (!shownIds.has(row.id)) this.#leftSubagents.set(row.id, { agentId, turnId, row });
+    for (const id of this.#leftSubagents.keys()) {
+      if (this.#leftSubagents.size <= LEFT_SUBAGENT_LIMIT) break;
+      this.#leftSubagents.delete(id);
+    }
+  }
+
+  #leftSubagent(agentId: string, id: string): LeftSubagent | undefined {
+    const left = this.#leftSubagents.get(id);
+    return left?.agentId === agentId ? left : undefined;
   }
 
   #trackSubagents(agentId: string, turnId: string, subagents: readonly ConversationSubagent[] | undefined): boolean {
@@ -8148,12 +8243,12 @@ export class TurnLifecycle {
       );
     }
     const snapshot = this.#conversation.ensureSnapshot(agentId, threadId);
-    const current = snapshot.messages.find((candidate) => candidate.id === `${turnId}:subagents`)?.subagents ?? [];
+    const card = snapshot.messages.find((candidate) => candidate.id === `${turnId}:subagents`)?.subagents ?? [];
+    const current = this.#withHiddenRunning(turnId, card);
     const reported = followsUp ? { ...item, agentsStates: {} } : item;
     const subagents = foldCodexSubagentItem(current, reported, new Date().toISOString());
-    const clamped = subagents && clampConversationSubagents(subagents);
-    if (!clamped) return;
-    for (const subagent of clamped)
+    if (!subagents) return;
+    for (const subagent of subagents)
       if (subagent.status === "running") {
         this.#trackCodexChild(subagent.id, { agentId, threadId, turnId }, client);
         this.#linkCodexChildUsage(subagent.id, { agentId, threadId, turnId }, subagent.agentType, false);
@@ -8161,7 +8256,7 @@ export class TurnLifecycle {
         if (ended.has(subagent.id)) this.#codexChildren.delete(subagent.id);
         if (!this.#runningTurns.has(turnId)) this.#codexChildUsage.delete(subagent.id);
       }
-    this.#applySubagents(agentId, threadId, turnId, clamped);
+    this.#applyCodexRows({ agentId, threadId, turnId }, current, subagents);
   }
 
   #applyCodexSubagentActivity(
@@ -8185,13 +8280,13 @@ export class TurnLifecycle {
     else if (!this.#runningTurns.has(parent.turnId)) this.#codexChildUsage.delete(childThreadId);
     const snapshot = this.#conversation.ensureSnapshot(parent.agentId, parent.threadId);
     const id = `${parent.turnId}:subagents`;
-    const current =
+    const card =
       snapshot.messages.find((candidate) => candidate.id === id)?.subagents ??
       this.#store.database.readConversationMessages(parent.agentId, snapshot.threadId, [id])[0]?.subagents ??
       [];
+    const current = this.#withHiddenRunning(parent.turnId, card);
     const subagents = foldCodexSubagentActivity(current, item, new Date().toISOString());
-    const clamped = subagents && clampConversationSubagents(subagents);
-    if (clamped) this.#applySubagents(parent.agentId, parent.threadId, parent.turnId, clamped);
+    if (subagents) this.#applyCodexRows(parent, current, subagents);
     if (!starts) this.#codexChildren.delete(childThreadId);
   }
 
@@ -8232,16 +8327,17 @@ export class TurnLifecycle {
     if (!this.#runningTurns.has(parent.turnId)) this.#codexChildUsage.delete(childThreadId);
     const snapshot = this.#conversation.ensureSnapshot(parent.agentId, parent.threadId);
     const id = `${parent.turnId}:subagents`;
-    const current =
+    const card =
       snapshot.messages.find((candidate) => candidate.id === id)?.subagents ??
       this.#store.database.readConversationMessages(parent.agentId, snapshot.threadId, [id])[0]?.subagents;
-    if (!current) {
+    if (!card) {
       const working = this.#workingCodexChildren(parent.turnId).length > 0;
       if (!working && this.#trackSubagents(parent.agentId, parent.turnId, [])) this.#hooks.emitRuntimeSnapshot();
       return;
     }
+    const current = this.#withHiddenRunning(parent.turnId, card);
     const subagents = endCodexChild(current, childThreadId, turnStatus, new Date().toISOString());
-    if (subagents) this.#applySubagents(parent.agentId, parent.threadId, parent.turnId, subagents);
+    if (subagents) this.#applyCodexRows(parent, current, subagents);
   }
 
   #noteCodexFollowUp(child: string, parent: CodexSubagentParent, client: AgentClient): void {
@@ -8255,9 +8351,12 @@ export class TurnLifecycle {
   #resumeCodexChild(child: string, parent: CodexSubagentParent, owner: CodexChildOwner): void {
     const { agentId, threadId, turnId } = parent;
     const now = new Date().toISOString();
-    const rows = this.#subagentRows(agentId, threadId, turnId);
+    const rows = this.#withHiddenRunning(turnId, this.#subagentRows(agentId, threadId, turnId));
     const row = rows.find(({ id }) => id === child);
-    const earlier = row ?? this.#subagentRows(agentId, threadId, owner.rowTurnId).find(({ id }) => id === child);
+    const earlier =
+      row ??
+      this.#subagentRows(agentId, threadId, owner.rowTurnId).find(({ id }) => id === child) ??
+      this.#leftSubagent(agentId, child)?.row;
     const resumed: ConversationSubagent = {
       id: child,
       title: earlier?.title ?? child,
@@ -8274,10 +8373,11 @@ export class TurnLifecycle {
     owner.resumed = true;
     this.#linkCodexChildUsage(child, parent, resumed.agentType, false);
     if (row?.status === "running") return;
-    const subagents = clampConversationSubagents(
+    this.#applyCodexRows(
+      parent,
+      rows,
       row ? rows.map((other) => (other === row ? resumed : other)) : [...rows, resumed],
     );
-    if (subagents) this.#applySubagents(agentId, threadId, turnId, subagents);
   }
 
   #subagentRows(agentId: string, threadId: string, turnId: string): readonly ConversationSubagent[] {
@@ -8401,10 +8501,10 @@ export class TurnLifecycle {
     this.#lastEventAt.set(parent.agentId, Date.now());
     this.soundFiles.note(parent.agentId, item);
     const snapshot = this.#conversation.ensureSnapshot(parent.agentId, parent.threadId);
-    const current = snapshot.messages.find((candidate) => candidate.id === `${parent.turnId}:subagents`)?.subagents;
+    const card = snapshot.messages.find((candidate) => candidate.id === `${parent.turnId}:subagents`)?.subagents;
+    const current = card && this.#withHiddenRunning(parent.turnId, card);
     const subagents = current && foldCodexChildItem(current, childThreadId, item);
-    const clamped = subagents && clampConversationSubagents(subagents);
-    if (clamped) this.#applySubagents(parent.agentId, parent.threadId, parent.turnId, clamped);
+    if (subagents) this.#applyCodexRows(parent, current, subagents);
   }
 
   #clearPlan(agentId: string, threadId: string, turnId: string): void {
