@@ -1351,7 +1351,12 @@ export class DrainScheduler {
     yield* Effect.gen({ self: this }, function* () {
       for (const item of batch) {
         yield* this.#mailbox
-          .markStarting(item.delivery.id, retriedIds.has(item.delivery.id))
+          .markStarting(item.delivery.id, {
+            takenAt: new Date(pickedAt).toISOString(),
+            ...(retriedIds.has(item.delivery.id)
+              ? { joinsRetriedTurnAt: this.#mailbox.getDelivery(delivery.id)?.shownAt ?? delivery.createdAt }
+              : {}),
+          })
           .pipe(toDeliveryStartFailed);
         startSaved = true;
         yield* this.withdrawLimitWaitNotes(item.delivery.id, delivery.recipientAgentId);
@@ -2693,7 +2698,7 @@ export class DrainScheduler {
         attachments: item.attachments,
         delivery: { id: item.id, status: "starting", position: null },
         text: item.text,
-        createdAt: item.createdAt,
+        createdAt: this.#mailbox.getDelivery(item.id)?.shownAt ?? item.createdAt,
         status: "completed",
         ...(item.sender.kind === "agent"
           ? {
