@@ -2376,6 +2376,16 @@ run opened counts for the main chat and for the thread of the routine, because t
 the main chat (#40604). This rule is only for the finish check: `AgentWaits.#requestChatOf` still decides
 where a wake goes. The check gets the note and the request of each open wait, so work that no wait covers
 continues.
+The finish check does not know the active routines of the agent. Before, the agent said that a routine does the rest
+later, the check continued it again and again, and the chat showed the stop line while the routine did the work
+(#40479). So when the check wants to continue a request from a person, or an open plan step, and the agent has active
+routines, a second short question asks if a routine does all of that open work later (`routine-rest-check.ts`). It
+gets the request, the answers, the open work, and the schedule and task of the 20 active routines that changed last.
+On yes, the turn ends with no extra line. It also names work that the agent can do now (`leftNow`); then the agent
+continues. No answer in 15 seconds, or an error, continues as before. The question is separate because a list of
+routines in the finish check itself made the check models ask for more work in requests that have nothing to do with a
+routine. A paused routine, one with no run before its end time, and one that OpenBot runs less often because it fails
+do not count. A routine run gets no such question, because it would wait for its own next run.
 
 The user can turn all of this off for one agent: "Continue unfinished work" in the agent settings, Advanced
 (`autoContinue`, on by default, #13789). `#continuesAlone` in `turn-lifecycle.ts` reads it when a turn ends. When it
