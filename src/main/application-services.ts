@@ -5306,6 +5306,9 @@ export async function createApplicationServices({
     getRemoteDesktopRuntimeCredentials: () => Effect.succeed(remoteDesktopRuntimeCredentials),
     remoteDesktopScreenLocked: macScreen.locked,
     wakeRemoteDesktopScreen: macScreen.wake,
+    holdRemoteDesktopDisplayAwake: caffeinateDisplayHold((error) =>
+      logger.warn("The remote desktop display hold did not start.", toLogValue(error)),
+    ),
     getRemoteDesktopDisplays: () => {
       const primaryId = screen.getPrimaryDisplay().id;
       return screen.getAllDisplays().map((display, index) => ({
