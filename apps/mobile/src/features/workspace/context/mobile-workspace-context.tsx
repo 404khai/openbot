@@ -2545,6 +2545,11 @@ export function MobileWorkspaceProvider({ children }: PropsWithChildren) {
           refreshUnsettledRows(event.page.agentId, serverId);
           persistServer(serverId);
         }
+      } else if (event.type === "agent-input-resolved") {
+        if (event.kind === "prompt" && conversationStore.get(event.agentId)) {
+          conversationStore.noteClosedQuestion(event.agentId, event.requestId);
+          refreshUnsettledRows(event.agentId, serverId);
+        }
       } else if (event.type === "conversation-invalidated") {
         if (
           conversationStore.get(event.agentId) &&
