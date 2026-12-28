@@ -114,6 +114,7 @@ import {
   isCodexHistoryLocked,
   isCodexThreadInUse,
   isMissingProviderSessionError,
+  runsOnPiClient,
 } from "./thread-items";
 import { toolCatalogNames, visibleDynamicTools } from "./tool-catalog";
 import {
@@ -2090,7 +2091,9 @@ export class ThreadLifecycle {
           savedLogins: options.passwordVault,
           ...(options.instructionsFileInTurns ? { instructionsFile: options.instructionsFile } : {}),
           ...(options.agentContextInTurns ? { agentContext: agentContext.join("\n") } : {}),
-          ...(options.responseStyle === "natural" && client.provider === "claude" ? { turnStyleReminder: true } : {}),
+          ...(options.responseStyle === "natural" && takesTurnStyleReminder(client.provider)
+            ? { turnStyleReminder: true }
+            : {}),
         }
       : { developerInstructions: instructions };
   }
@@ -2834,4 +2837,8 @@ function codexRefusalReason(message: string): string | null {
   const reason = message.trim().replace(/\s+/gu, " ");
   if (!reason || isFixedSourceText(reason)) return null;
   return shownFailureDetail(redactText(reason).replace(ABSOLUTE_FILE_PATH, "$1"), CODEX_REFUSAL_REASON_LIMIT);
+}
+
+function takesTurnStyleReminder(provider: AgentProvider): boolean {
+  return provider === "claude" || runsOnPiClient(provider);
 }
