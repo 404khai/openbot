@@ -645,6 +645,16 @@ and only with chat access to the agent. The client asks the server of the call, 
 selected another server. At a change of server, the web client clears only the unsent texts of the server that
 the user leaves, so the words are there when the user comes back.
 
+When the host does not have `live-voice-unsent-words-v1`, the phone finds the words itself
+(`apps/mobile/src/features/chat/model/gpt-live-words.ts`). It selects the source one time, at the start of
+the call, so the words are never kept twice. It collects the transcripts of the call. Words count as sent only
+when they show in a new user message of the chat: `delegation.created` alone does not prove it, because the
+host can still drop that request. Earlier lines count as sent when they and all that was said after them fit
+the limits of `liveVoicePrompt`. At the end of a call the microphone goes off at once, and the phone waits up
+to 2 seconds for the last transcript and the last request before it stops the session. It does not wait when
+the server is offline or the app is not active. It leaves out a goodbye, and keeps the lines that the voice
+answered, as the host does. The desktop app and the web client have no such fallback.
+
 `live-voice-languages-v1` (protocol 10) adds an optional `languages` to `POST /v1/live-voice/start`: at
 most 9 language codes, the most used language first. Without a hint, OpenAI guesses the language of
 short or noisy speech, and Thai could show in the chat as Portuguese (#16958). The desktop and the
