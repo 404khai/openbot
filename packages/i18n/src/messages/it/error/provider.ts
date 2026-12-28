@@ -654,6 +654,14 @@ export const messages = {
     "Codex non ha potuto continuare questa chat, perché un passaggio nella sua cronologia salvata è incompleto. Il tuo prossimo messaggio andrà a una nuova sessione di Codex con la cronologia della chat. Riprova.",
   "error.provider.codexRequestRefused":
     "{provider} ha rifiutato la richiesta di questa chat senza indicarne la causa. Può succedere in una chat lunga con molte immagini. OpenBot ha avviato una nuova sessione {provider} con la cronologia della chat. Riprova.",
+  "error.provider.codexSafetyBlockedAdvice":
+    "{provider} ha bloccato questo messaggio per le sue regole di sicurezza: {reason} Invia di nuovo la richiesta con parole diverse. Se {provider} continua a bloccare, avvia una nuova chat.",
+  "error.provider.codexSafetyBlockedThreadAdvice":
+    "{provider} ha bloccato questo messaggio per le sue regole di sicurezza: {reason} Invia di nuovo la richiesta con parole diverse. Se {provider} continua a bloccare, usa la chat principale o un nuovo thread secondario.",
+  "error.provider.codexSafetyBlockedChannelAdvice":
+    "{provider} ha bloccato questo messaggio per le sue regole di sicurezza: {reason} Invia di nuovo la richiesta con parole diverse. Se {provider} continua a bloccare, avvia una nuova conversazione nelle impostazioni del canale.",
+  "error.provider.codexSafetyBlockedLinkedChatAdvice":
+    "{provider} ha bloccato questo messaggio per le sue regole di sicurezza: {reason} Invia di nuovo la richiesta con parole diverse. Se {provider} continua a bloccare, scegli un altro provider per l'agente.",
   "error.provider.codexSafetyBlocked":
     "{provider} ha bloccato questo messaggio per le sue regole di sicurezza: {reason} L'agente non vede più questo messaggio, quindi non blocca i tuoi prossimi messaggi. Invia di nuovo la richiesta con parole diverse.",
   "error.provider.codexSafetyBlockedKept":

@@ -637,6 +637,14 @@ export const messages = {
     "Codex nie mógł kontynuować tego czatu, ponieważ krok w jego zapisanej historii jest niepełny. Twoja następna wiadomość trafi do nowej sesji Codex z historią czatu. Spróbuj ponownie.",
   "error.provider.codexRequestRefused":
     "{provider} odrzucił żądanie tego czatu i nie podał przyczyny. Może się to zdarzyć w długim czacie z wieloma obrazami. OpenBot rozpoczął nową sesję {provider} z historią czatu. Spróbuj ponownie.",
+  "error.provider.codexSafetyBlockedAdvice":
+    "{provider} zablokował tę wiadomość z powodu swoich zasad bezpieczeństwa: {reason} Wyślij prośbę ponownie innymi słowami. Jeśli {provider} nadal będzie blokować, rozpocznij nowy czat.",
+  "error.provider.codexSafetyBlockedThreadAdvice":
+    "{provider} zablokował tę wiadomość z powodu swoich zasad bezpieczeństwa: {reason} Wyślij prośbę ponownie innymi słowami. Jeśli {provider} nadal będzie blokować, użyj czatu głównego lub nowego wątku pobocznego.",
+  "error.provider.codexSafetyBlockedChannelAdvice":
+    "{provider} zablokował tę wiadomość z powodu swoich zasad bezpieczeństwa: {reason} Wyślij prośbę ponownie innymi słowami. Jeśli {provider} nadal będzie blokować, rozpocznij nową rozmowę w ustawieniach kanału.",
+  "error.provider.codexSafetyBlockedLinkedChatAdvice":
+    "{provider} zablokował tę wiadomość z powodu swoich zasad bezpieczeństwa: {reason} Wyślij prośbę ponownie innymi słowami. Jeśli {provider} nadal będzie blokować, wybierz innego dostawcę dla agenta.",
   "error.provider.codexSafetyBlocked":
     "{provider} zablokował tę wiadomość z powodu swoich zasad bezpieczeństwa: {reason} Agent już nie widzi tej wiadomości, więc nie zatrzyma ona twoich kolejnych wiadomości. Wyślij prośbę ponownie innymi słowami.",
   "error.provider.codexSafetyBlockedKept":
