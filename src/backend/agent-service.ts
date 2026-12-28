@@ -2064,7 +2064,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         judgeUnfinishedReply: (threadId, turnId, reply, notice) =>
           this.#turn.judgeUnfinishedReply(threadId, turnId, reply, notice),
         openBotAgents: (agentId, turnId) => this.#tools.reachableTeammates(agentId, turnId),
-        mcpServers: (agentId) => this.#mcp.record(this.#mcpServersFor(credentials.mcpServers(), agentId)),
+        mcpServers: (agentId) => {
+          const servers = credentials.mcpServers();
+          if (agentId === undefined && servers === this.#mcp.enabled()) return servers;
+          return this.#mcp.record(this.#mcpServersFor(servers, agentId));
+        },
         reportMcpDrops: (provider, drops) => this.#mcp.reportDrops(provider, drops),
         mcpEndpoint: (config, agentId) => this.#mcp.endpoint(config, agentId).pipe(toMcpOperationError),
         mcpReconnect: (mcpServerId) => this.#mcp.reconnects(mcpServerId),
@@ -4760,7 +4764,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   }
 
   enabledMcpServers(agentId?: string | null): McpServerConfig[] {
-    return this.#mcpServersFor(this.#mcp.enabled(), agentId);
+    const enabled = this.#mcp.enabled();
+    if (agentId === undefined) return enabled;
+    return this.#mcpServersFor(enabled, agentId);
   }
 
   #mcpServersFor(configs: readonly McpServerConfig[], agentId: string | null | undefined): McpServerConfig[] {
