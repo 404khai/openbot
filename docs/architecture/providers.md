@@ -3203,6 +3203,13 @@ A stdio MCP server gets the same merged `PATH` (`windowsLaunchPath`), and OpenBo
 there, so `npx` finds a Node.js that was installed while OpenBot was open. OpenBot does not add these
 folders for a server that has its own `PATH` setting. Each MCP server test reads the registry again.
 Custom agents (`agentLaunchPath`) keep the start-time `PATH`.
+When OpenBot got no `HERMES_HOME` at start, each Hermes check on Windows reads the User, then the
+Machine `HERMES_HOME` that the registry holds now. OpenBot then uses that folder for the program
+search, the version check, the start, the sign-in and the import, and gives it to Hermes, so a custom
+Hermes folder that the user saved while OpenBot was open works without a restart. A `HERMES_HOME`
+that OpenBot got at start always wins. `reg.exe` writes in the code page of the console, which damages
+a folder name such as `José`, so it only tells whether a value exists. Windows PowerShell then gives the
+value as character codes. When that read fails, OpenBot keeps the last folder that it read.
 
 OpenBot looks again for the CLI of a `not-installed` or `outdated` provider (`recheckMissingProviders`)
 when the Providers page of this computer opens or gets focus, and when an agent calls `list_models`,
