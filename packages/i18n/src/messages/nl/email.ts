@@ -13,12 +13,15 @@ export const messages = {
   "email.side.moveDown": "Omlaag",
   "email.side.moved": "Verplaatst naar positie {position} van {total}.",
   "email.accounts.label": "Mailboxaccount, {account}",
+  "email.accounts.allInboxes": "Alle inboxen",
   "email.accounts.add": "Account toevoegen",
   "email.accounts.defaultTag": "Standaard",
   "email.list.resize": "Formaat van gesprekslijst wijzigen",
   "email.list.label": "Gesprekken",
   "email.list.empty": "Geen e-mail",
   "email.list.noMatch": "Geen e-mail gevonden",
+  "email.list.unsearchable":
+    "De mailserver van {mailboxes} kan geen e-mail doorzoeken. Zoek in de webmail van je e-mailprovider.",
   "email.list.clear": "Zoekopdracht en filters wissen",
   "email.list.loading": "E-mail laden",
 
@@ -69,6 +72,10 @@ export const messages = {
   "email.filter.remove": "Filter {name} verwijderen",
   "email.filter.fromName": "Van {name}",
   "email.filter.showAnyone": "E-mail van iedereen tonen",
+  "email.filter.anyTag": "Elke tag",
+  "email.sort.label": "Sorteren op",
+  "email.sort.date": "Datum",
+  "email.sort.tags": "Tags",
 
   "email.senders.label": "Afzenders die naar {folder} gaan",
   "email.senders.add": "Afzenders toevoegen",
@@ -100,6 +107,8 @@ export const messages = {
   "email.thread.attachments": "Bijlagen",
   "email.attachment.save": "{name} opslaan",
   "email.thread.truncated": "Dit bericht is te lang om volledig te tonen.",
+  "email.thread.draftNotEditable":
+    "Je kunt dit concept hier niet wijzigen, omdat het opmaak of bijlagen heeft of te lang is. Wijzig het in de e-mailapp waarin je het hebt geschreven.",
   "email.thread.content": "Inhoud van het bericht",
   "email.thread.showPictures": "Afbeeldingen tonen",
   "email.thread.loading": "Gesprek laden",
@@ -216,6 +225,9 @@ export const messages = {
   "email.compose.send": "Versturen",
   "email.compose.sent": "Verstuurd",
   "email.compose.saveFailed": "Concept niet opgeslagen",
+  "email.compose.senderReplaced": "Verstuurd vanaf {address}",
+  "email.compose.senderReplacedHint":
+    "Gmail heeft {alias} niet gebruikt. Controleer in Gmail of het adres is toegevoegd en geverifieerd via Instellingen > Accounts > E-mail verzenden als.",
   "email.compose.failed": "Kan de e-mail niet versturen.",
   "email.compose.tooManyRecipients": "Gebruik maximaal {limit} adressen in Aan, Cc en Bcc.",
   "email.compose.invalidRecipients": "Corrigeer de rode adressen.",

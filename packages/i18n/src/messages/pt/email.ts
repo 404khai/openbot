@@ -13,12 +13,15 @@ export const messages = {
   "email.side.moveDown": "Mover para baixo",
   "email.side.moved": "Movido para a posição {position} de {total}.",
   "email.accounts.label": "Conta da caixa de e-mail, {account}",
+  "email.accounts.allInboxes": "Todas as caixas de entrada",
   "email.accounts.add": "Adicionar conta",
   "email.accounts.defaultTag": "Predefinida",
   "email.list.resize": "Redimensionar a lista de conversas",
   "email.list.label": "Conversas",
   "email.list.empty": "Nenhum e-mail",
   "email.list.noMatch": "Nenhum e-mail corresponde",
+  "email.list.unsearchable":
+    "O servidor de e-mail de {mailboxes} não consegue buscar e-mails. Busque no webmail do seu provedor.",
   "email.list.clear": "Limpar busca e filtros",
   "email.list.loading": "Carregando e-mails",
 
@@ -69,6 +72,10 @@ export const messages = {
   "email.filter.remove": "Remover o filtro {name}",
   "email.filter.fromName": "De {name}",
   "email.filter.showAnyone": "Mostrar e-mails de qualquer pessoa",
+  "email.filter.anyTag": "Qualquer tag",
+  "email.sort.label": "Ordenar por",
+  "email.sort.date": "Data",
+  "email.sort.tags": "Tags",
 
   "email.senders.label": "Remetentes que vão para {folder}",
   "email.senders.add": "Adicionar remetentes",
@@ -100,6 +107,8 @@ export const messages = {
   "email.thread.attachments": "Anexos",
   "email.attachment.save": "Salvar {name}",
   "email.thread.truncated": "Esta mensagem é longa demais para mostrar por inteiro.",
+  "email.thread.draftNotEditable":
+    "Você não pode alterar este rascunho aqui, porque ele tem formatação ou anexos, ou é longo demais. Altere-o no app de email em que você o escreveu.",
   "email.thread.content": "Conteúdo da mensagem",
   "email.thread.showPictures": "Mostrar imagens",
   "email.thread.loading": "Carregando a conversa",
@@ -216,6 +225,9 @@ export const messages = {
   "email.compose.send": "Enviar",
   "email.compose.sent": "Enviado",
   "email.compose.saveFailed": "Rascunho não salvo",
+  "email.compose.senderReplaced": "Enviado de {address}",
+  "email.compose.senderReplacedHint":
+    "O Gmail não usou {alias}. No Gmail, verifique se ele foi adicionado e confirmado em Configurações > Contas > Enviar e-mail como.",
   "email.compose.failed": "Não foi possível enviar o e-mail.",
   "email.compose.tooManyRecipients": "Use no máximo {limit} endereços em Para, Cc e Cco.",
   "email.compose.invalidRecipients": "Corrija os endereços em vermelho.",

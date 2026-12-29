@@ -1,10 +1,10 @@
 {
-  "version": "0.91.1",
+  "version": "0.96.9",
   "highlights": [
-    "Update your joined server to 0.91.1 to use the new server features.",
-    "Connect trusted apps and other OpenBot servers to your agents in Server Settings > MCP access.",
-    "Workflow runs of one trigger can run at the same time or wait in a queue, and the new Runs drawer shows them.",
-    "Agents can design Home Screen widgets for the OpenBot phone app.",
-    "OpenBot opens on Windows with Smart App Control on, and the Schedule page shows the next workflow runs."
+    "Update your joined server to 0.96.9 to use the server fixes.",
+    "Agents with Computer Use can take screenshots again on Macs where 0.96.8 refused them.",
+    "The app connects to a joined server again by itself when the connection breaks during sign-in.",
+    "An agent can finish a request that needs several workflow runs.",
+    "OpenBot starts faster and stays smoother while agents write long replies."
   ]
 }
