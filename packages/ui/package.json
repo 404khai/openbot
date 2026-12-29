@@ -179,6 +179,7 @@
     "./features/conversation/MeetTranscript": "./src/features/conversation/MeetTranscript.tsx",
     "./features/conversation/ChatSearch": "./src/features/conversation/ChatSearch.tsx",
     "./features/conversation/ChatVisual": "./src/features/conversation/ChatVisual.tsx",
+    "./features/conversation/TalkKeyCaps": "./src/features/conversation/TalkKeyCaps.tsx",
     "./features/conversation/TaskList": "./src/features/conversation/TaskList.tsx",
     "./features/conversation/ChatRunDock": "./src/features/conversation/ChatRunDock.tsx",
     "./features/conversation/Subagents": "./src/features/conversation/Subagents.tsx",

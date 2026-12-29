@@ -248,6 +248,7 @@ export function ConversationComposer() {
   const [skillPickerRequest, setSkillPickerRequest] = createSignal(0);
   const pickSkill = () => (channel ? undefined : () => setSkillPickerRequest((current) => current + 1));
   const teachTask = () => (channel || !canTeachBrowserTask() ? undefined : () => void openBrowserTeach());
+  const screenMode = () => (channel ? undefined : screenAskForChat(props.server?.id, props.agent?.id, "quick"));
   const askScreen = () => (channel ? undefined : screenAskForChat(props.server?.id, props.agent?.id));
   const askSideQuestion = () => {
     if (channel || !sideQuestionAvailable()) return undefined;
@@ -1224,6 +1225,7 @@ export function ConversationComposer() {
                 attachmentBusy() || submitting() || voicePhase() === "transcribing" || !agentReady() || savePending()
               }
               onAttach={openAttachmentPicker}
+              onScreenMode={screenMode()}
               onAskScreen={askScreen()}
               onPickSkill={pickSkill()}
               onTeach={teachTask()}
