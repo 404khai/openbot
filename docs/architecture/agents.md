@@ -333,6 +333,18 @@ a failed run. A result destination gets the answer of a failed run whose deliver
 failure has no answer and sends nothing. Outside a routine run the tool returns the same error as
 `routine_no_update`.
 
+When a chat app is connected or the routine has a result destination, `create_routine`,
+`update_routine`, `list_routines` and `list_routine_flows` give `answersSentTo`: the chat app, the
+connection and the chat, such as "WhatsApp: Ana · Message yourself", or `null` when the answers stay
+in OpenBot. The app name is necessary: a connection and its chat can both have the name of the
+agent, and an agent then took the place for a chat in OpenBot. With `null`, `answersSentToNote`
+tells the agent to say so, and that only the user can select a chat in **Send answers to**. Without
+a chat app the settings do not show that field, so the results do not name it. A selected chat whose
+connection is off, or whose access has ended, gets "(off)" after its name, and a note that the
+answers do not arrive there. The two list tools also give the place of webhook routines. Each list
+needs it: an agent took a flow with no links as proof that the answers stay in OpenBot. The tools
+that create and update webhook routines and the channel routine tools give neither field.
+
 The scheduler counts consecutive provider failures for each active agent routine. A scheduled
 delivery must have a turn ID and end with `failed`. A missed run does not count. A successful run,
 a task failure reported by the agent, an interruption, a test run or a change to the routine starts
