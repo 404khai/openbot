@@ -183,10 +183,12 @@ import {
 } from "./prompts";
 import {
   codexWorkspaceCreditsText,
+  GEMINI_CREDITS_DEPLETED,
   GEMINI_INVALID_CREDENTIALS,
   isBalanceDiagnostic,
   isCodexAccountSettingsFailure,
   isGeminiAccountDisabled,
+  isGeminiKeyCreditsDepleted,
   isGeminiLocationRefusal,
   isImageCountDiagnostic,
   isLastingGeminiRefusal,
@@ -3715,7 +3717,9 @@ export class TurnLifecycle {
     const { causeCode, provider } = failover.context;
     return {
       resetDelayMs,
-      spent: failover.quiet === true && resetDelayMs === null && isBalanceDiagnostic(failover.message),
+      spent:
+        (failover.quiet === true && resetDelayMs === null && isBalanceDiagnostic(failover.message)) ||
+        isGeminiKeyCreditsDepleted(provider, failover.message),
       refused: causeCode === "authentication",
       notOffered: causeCode === "model_not_found" && provider === "claude",
       unlicensed: isLastingGeminiRefusal(provider, failover.message),
@@ -4824,6 +4828,7 @@ export class TurnLifecycle {
         if (
           notification.method === "error" &&
           (causeCode === "rate_limit" ||
+            GEMINI_CREDITS_DEPLETED.test(message) ||
             (source.provider === "antigravity" && causeCode === "usage_limit" && !usageLimitError)) &&
           agentId &&
           errorTurnId !== null &&
