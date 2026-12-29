@@ -3063,16 +3063,24 @@ export class OpenBotToolRouter {
         const installed = yield* tools.listInstalled(agent.id).pipe(toToolOperationFailed);
         const shown = firstSkills(installed, READ_AGENT_SKILLS);
         skillsNotShown = installed.length - shown.length;
-        return shown.map((skill, index) => ({
-          skillId: skill.skillId,
-          name: skill.name,
-          ...(skill.description && index < READ_AGENT_SKILL_DESCRIPTIONS ? { description: skill.description } : {}),
-          origin: skill.origin ?? "marketplace",
-          enabled: skill.enabled !== false,
-          state: skill.state,
-          installedVersion: skill.installedVersion,
-          ...(skill.problem ? { problem: skill.problem } : {}),
-        }));
+        const files =
+          agent.id === senderAgentId
+            ? yield* Effect.forEach(shown, (skill) => tools.instructionsFile({ agentId: agent.id, skill }))
+            : [];
+        return shown.map((skill, index) => {
+          const file = files[index];
+          return {
+            skillId: skill.skillId,
+            name: skill.name,
+            ...(skill.description && index < READ_AGENT_SKILL_DESCRIPTIONS ? { description: skill.description } : {}),
+            origin: skill.origin ?? "marketplace",
+            enabled: skill.enabled !== false,
+            state: skill.state,
+            installedVersion: skill.installedVersion,
+            ...(skill.problem ? { problem: skill.problem } : {}),
+            ...(file ? { instructionsFile: file } : {}),
+          };
+        });
       }),
     );
     if (Result.isSuccess(loaded)) skills = loaded.success;
