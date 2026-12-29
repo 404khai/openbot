@@ -4558,7 +4558,7 @@ export class TurnLifecycle {
           this.#runningTurns.delete(turnId);
           this.#forgetItemTurns(turnId);
           this.#noteRefusedCompaction(agentId, threadId, turnId, source.provider, endError);
-          this.#compaction.finish(agentId, threadId, status);
+          this.#compaction.finish(agentId, threadId, status, turn?.nothingToCompact === true);
           return;
         }
         const running = this.#runningTurns.get(turnId);

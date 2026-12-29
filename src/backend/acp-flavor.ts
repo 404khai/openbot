@@ -293,6 +293,7 @@ export interface AcpFlavor {
   modelStallFactor?: (modelId: string | null) => number;
   attemptRetry?: (update: SessionUpdate) => boolean;
   finishedCompaction?: (update: SessionUpdate) => string | null;
+  compactionNoOp?: (update: SessionUpdate) => boolean;
   turnStallMs?: number;
   stallMovesToBackup?: true;
   openToolStallMs?: number;
