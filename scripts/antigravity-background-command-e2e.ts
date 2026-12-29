@@ -43,6 +43,7 @@ interface Report {
   };
   otherTurn?: { events: Seen[]; turnsStarted: number; listedWhileOpen: boolean; answeredWhileOpen: boolean };
   chatFiles?: { saved: Seen[]; savedLists: number; damaged: Seen[] };
+  selfWakes?: Record<string, { holdsProcess: boolean; sessionChecks: number }>;
   silentWake?: { events: Seen[] };
   answeredInNextTurn?: { events: Seen[]; waitsAfterTurn: boolean };
   ownReply?: { events: Seen[]; prompts: number; waitsAfterReply: boolean };
@@ -206,6 +207,36 @@ async function wakesFromChatFiles() {
   const savedLists = await lists(saved.log);
   assert.equal(savedLists, 0, "OpenBot must read the file of one chat and not ask for the list of all chats.");
   return { saved: saved.seen, savedLists, damaged: damaged.seen };
+}
+
+async function waitsOnlyForWorkAfterPrompt() {
+  const chats = await Promise.all(
+    ["1.5.14", "1.5.15"].flatMap((version) =>
+      ["subagent", "timer", "daemon"].map(async (tool) => {
+        const name = `${tool}-${version}`;
+        const { client, log, thread } = await open(name, { FAKE_VERSION: version });
+        const seen = record(client, thread);
+        await startTurn(client, thread, true, tool);
+        await waitFor(() => completions(seen) === 1, `the ${name} turn completes`);
+        return { name, holds: version === "1.5.14" || tool === "daemon", client, log };
+      }),
+    ),
+  );
+  await Promise.all(
+    chats
+      .filter(({ holds }) => holds)
+      .map(({ name, log }) =>
+        waitFor(async () => (await lists(log)) > 1, `the ${name} chat is checked for a wake after its prompt`),
+      ),
+  );
+  const results: NonNullable<Report["selfWakes"]> = {};
+  report.selfWakes = results;
+  for (const { name, client, log } of chats)
+    results[name] = { holdsProcess: client.canReleaseProcess?.() === false, sessionChecks: await lists(log) };
+  for (const { name, holds } of chats) {
+    assert.equal(results[name]?.holdsProcess, holds, `Only work that outlives the prompt is held (${name}).`);
+    if (!holds) assert.equal(results[name]?.sessionChecks, 0, `An ended prompt leaves no work to wait for (${name}).`);
+  }
 }
 
 async function openHeld(name: string, ownChat = true, usageBefore = "") {
@@ -731,7 +762,7 @@ try {
     teammateTurn: teammateTurnDuringCommand,
   };
   const [, ...openPrompt] = await Promise.all([
-    serviceCases(),
+    Promise.all([serviceCases(), waitsOnlyForWorkAfterPrompt()]),
     ...Object.entries(cases).map(async ([name, run]) => [name, await run()] as const),
   ]);
   report.openPrompt = Object.fromEntries(openPrompt);

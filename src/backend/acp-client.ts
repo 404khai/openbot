@@ -7995,7 +7995,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     turn.toolLocations.clear();
     const selfWakes =
       this.#flavor.wakesAfterPromptEnds === true && this.#steersByPrompt && status === "completed" && !turn.stopped
-        ? this.#selfWakesStarted(turn) + (commandWake ? 1 : 0)
+        ? this.#selfWakesLeft(thread, turn) + (commandWake ? 1 : 0)
         : 0;
     this.#openCodeLaunches.delete(thread.id);
     this.#emitSubagents(endSubagentTurn(this.#subagents, turn.id, new Date().toISOString()));
@@ -8256,17 +8256,23 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
     return false;
   }
 
-  #selfWakesStarted(turn: AcpTurn): number {
+  #selfWakesStarted(turn: AcpTurn, onlyOpenCalls = false): number {
     const tools = this.#flavor.selfWakeTools;
     if (!tools) return 0;
     let count = 0;
     for (const item of turn.messages) {
       if (item.type !== "toolCall" || item.toolKind !== "other" || item.status === "failed") continue;
+      if (onlyOpenCalls && item.status !== "in_progress") continue;
       if (!isString(item.name) || !tools.test(item.name)) continue;
       const list = isRecord(item.arguments) ? item.arguments.Subagents : undefined;
       count += Array.isArray(list) && list.length > 0 ? list.length : 1;
     }
     return count;
+  }
+
+  #selfWakesLeft(thread: AcpThread, turn: AcpTurn): number {
+    const promptEnded = turn.lastPrompt !== null && thread.openPrompts === 0;
+    return this.#selfWakesStarted(turn, promptEnded && this.#agentIsSince(this.#flavor.promptOutlastsSelfWakesSince));
   }
 
   readonly #watchSelfWake = Effect.fn("AcpAgentClient.watchSelfWake")(function* (

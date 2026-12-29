@@ -270,6 +270,7 @@ export interface AcpFlavor {
   holdsTurnWhileAsking?: true;
   restartNoticeOnReload?: true;
   selfWakeTools?: RegExp;
+  promptOutlastsSelfWakesSince?: string;
   ownWork?: AcpOwnWork;
   messagePerId?: true;
   resendsAnswer?: true;
