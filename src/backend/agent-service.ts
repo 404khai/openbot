@@ -1414,7 +1414,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       agent: (agentId) => store.get(agentId),
       allowed: (agent, choice) => !(workspaceAccessEnforced(agent) && workspaceOnlyUnavailable(choice.provider)),
       backupOrder: (agent) => this.#backupOrder(agent),
-      offered: (choice) => this.#modelChoiceReady(choice),
+      offeredAccount: (choice) => this.#offeredAccount(choice),
       mayTryRefused: (agent, choice, chosenAt) =>
         this.#usageLimits.removedBefore(usageLimitOf(choice), agent.id, chosenAt) &&
         !this.#providers.signInRequired(choice.provider),
@@ -8263,6 +8263,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return (
       this.#providers.accountReady(choice.provider, choice.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID) &&
       this.agentModels(choice).some((model) => model.provider === choice.provider && model.id === choice.model)
+    );
+  }
+
+  #offeredAccount(choice: AgentModelChoice): string | undefined {
+    if (this.#modelChoiceReady(choice)) return choice.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID;
+    if (!this.#pooled(choice)) return undefined;
+    const { provider, model } = choice;
+    return (
+      this.#poolPick(provider, model, null) ??
+      this.#providers
+        .poolMembers(provider, model)
+        .find(({ accountId }) => this.#modelChoiceReady({ provider, model, providerAccountId: accountId }))?.accountId
     );
   }
 
