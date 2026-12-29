@@ -29,6 +29,7 @@ import {
   type HostedServerStatus,
   type HostedServerSummary,
   parseHostedServerName,
+  serverNameForOlderHost,
 } from "@openbot/contracts/hosted-servers";
 import { parseLicenseOrder } from "@openbot/contracts/license";
 import { isDynamicRecord, isOneOf, isString } from "@openbot/contracts/runtime-values";
@@ -85,7 +86,7 @@ import {
   hostedListCache,
   rememberHostedList,
 } from "./hosted-list-cache";
-import { createHostedPoolAlert, type HostedPoolAlert } from "./hosted-pool-alert";
+import { BACKEND_TEAM_ROLE_ID, createHostedPoolAlert, type HostedPoolAlert } from "./hosted-pool-alert";
 import {
   clientBookmarkD1,
   d1Wrote,
@@ -131,14 +132,23 @@ const POOL_START_LOST_AFTER_MS = 4 * 60_000;
 const POOL_RESTORE_LOST_AFTER_MS = 3 * 60 * 60_000;
 const POOL_RESTORE_REPORT_KEPT_MS = 2 * 60 * 60_000;
 export const POOL_RESTORE_VERSION = 1;
+const ZSTD_ARCHIVE_UNREADABLE = "zstd-archive-unreadable";
+const isZstdArchive = (objectKey: string) => objectKey.endsWith(".tar.zst.age");
 export const POOL_RESTORE_MAX_FAILURES = 2;
 const LOW_POOL_FREE = 1;
 const POOL_CANDIDATES = 3;
-const POOL_FIRST_START_SQL = `(operator_host IS NOT NULL AND observed_state = 'starting' AND last_wake_reason = 'create'
-  AND provider_template IS NULL AND retired_sandbox_id IS NULL AND claim_redeemed_at IS NULL)`;
+const POOL_CREATE_SQL = `operator_host IS NOT NULL AND last_wake_reason = 'create'
+  AND provider_template IS NULL AND retired_sandbox_id IS NULL`;
+const POOL_FIRST_START_SQL = `(${POOL_CREATE_SQL} AND observed_state = 'starting' AND claim_redeemed_at IS NULL)`;
+const POOL_ACTIVATION_RETRY_SQL = `(${POOL_CREATE_SQL} AND observed_state = 'running' AND claim_redeemed_at IS NOT NULL
+  AND start_requested_at IS NOT NULL AND configuration IS NOT NULL)`;
 const SANDBOX_NAME_MAX_LENGTH = 120;
 const IDLE_STOP_AFTER_MS = 15 * 60_000;
 const RESIZE_AFTER_NO_USE_MS = 7 * 60_000;
+const MOVE_WAIT_ALERT_AFTER_MS = 15 * 60_000;
+const MOVE_RUN_ALERT_AFTER_MS = 60 * 60_000;
+const MOVE_ALERT_REPEAT_MS = 60 * 60_000;
+const TICK_INTERVAL_MS = 5 * 60_000;
 const LEASE_TTL_SECONDS = 2 * 60 * 60;
 const LEASE_EXTEND_BEFORE_MS = 60 * 60_000;
 const HELD_RESUME_START_COMMAND =
@@ -147,6 +157,8 @@ const HELD_RESUME_START_TIMEOUT_SECONDS = 10;
 const FAILED_STOP_START_COMMAND =
   "if find /run/openbot-pre-stop -mmin +5 2>/dev/null | grep -q .; then sudo -n rm -f /run/openbot-pre-stop && sudo -n systemctl start --no-block openbot.service && echo started; fi";
 const SCHEDULE_WAKE_BEFORE_MS = 10 * 60_000;
+const PASSED_RUN_GRACE_MS = 3 * 60_000;
+const NO_ROUTINE_SOON_SQL = "(next_run_at IS NULL OR next_run_at <= ? OR next_run_at > ?)";
 const RETENTION_WAKE_AFTER_MS = 10 * 24 * 60 * 60_000;
 const RETENTION_DISK_KEPT_MS = 14 * 24 * 60 * 60_000;
 const RETENTION_WAKE_EVERY_MINUTES = 10;
@@ -429,6 +441,11 @@ interface HostedServerRow {
   archived: number;
 }
 
+type ReportedActivityRow = Pick<
+  HostedServerRow,
+  "server_id" | "desired_state" | "observed_state" | "provider_sandbox_id" | "lease_until"
+>;
+
 const ROW_COLUMNS = `configuration, delivery_host, server_id, owner_user_id, name, provider_sandbox_id, provider_template, operator_host, retired_sandbox_id, size, pending_size, plan, billing_interval, currency,
   checkout_session_id, idempotency_key, desired_state, observed_state, observed_error, provider_event_at, auth_session_id,
   last_active_at, lease_until, next_run_at, last_wake_reason, start_requested_at, created_at, updated_at, deletion_scheduled_at,
@@ -437,6 +454,7 @@ const ROW_COLUMNS = `configuration, delivery_host, server_id, owner_user_id, nam
 export type HostedServerBilling = Pick<
   BillingService,
   | "catalog"
+  | "defaultInterval"
   | "license"
   | "createCheckout"
   | "closeCheckout"
@@ -460,7 +478,7 @@ export interface HostedServerServiceOptions {
   hostTruth?: D1Database | null;
 }
 
-export interface CheckoutReturn {
+interface CheckoutReturn {
   target: BillingReturnTarget;
   origin: string;
   entryPoint?: HostedServerEntryPoint;
@@ -587,7 +605,8 @@ export class HostedServerService {
       user: AuthUser,
     ): Effect.fn.Return<HostedServerCatalog, HostedFailure, HostedServerDependencies> {
       const { billing } = yield* hostedValidate(() => this.#requireAvailable(user));
-      return yield* billing.catalog().pipe(Effect.mapError(hostedFailure));
+      const catalog = yield* billing.catalog().pipe(Effect.mapError(hostedFailure));
+      return { ...catalog, defaultInterval: billing.defaultInterval(user.id) };
     },
     (operation) => operation.pipe(Effect.provide(this.#layer)),
   ).bind(this);
@@ -616,7 +635,7 @@ export class HostedServerService {
   readonly #readList = Effect.fn("HostedServerService.readList")(function* (ownerId: string) {
     const dependencies = yield* HostedServerDependencies;
     const rows = yield* hostedCall(() =>
-      dependencies.hosts
+      replicaD1(dependencies.hosts)
         .prepare(
           `SELECT ${ROW_COLUMNS} FROM hosted_servers
          WHERE owner_user_id = ? AND desired_state != 'deleted' ORDER BY created_at`,
@@ -928,6 +947,7 @@ export class HostedServerService {
             serverId,
             input.action !== "keep",
             input.action === "delete" ? input.expectedPeriodEnd : undefined,
+            input.feedback,
           )
           .pipe(Effect.mapError(hostedFailure));
         if (
@@ -1215,51 +1235,48 @@ export class HostedServerService {
     (operation, user) => operation.pipe(Effect.ensuring(this.#forgetList(user)), Effect.provide(this.#layer)),
   ).bind(this);
 
-  readonly #deleteNow = Effect.fn("HostedServerService.deleteNow")(
-    function* (
-      this: HostedServerService,
-      user: AuthUser,
-      serverId: string,
-      confirmName: unknown,
-    ): Effect.fn.Return<void, HostedFailure, HostedServerDependencies> {
-      const dependencies = yield* HostedServerDependencies;
-      const row = yield* hostedCall(() =>
-        dependencies.hosts
-          .prepare(`SELECT ${ROW_COLUMNS} FROM hosted_servers WHERE server_id = ? AND owner_user_id = ?`)
-          .bind(serverId, user.id)
-          .first<HostedServerRow>(),
+  readonly #deleteNow = Effect.fn("HostedServerService.deleteNow")(function* (
+    this: HostedServerService,
+    user: AuthUser,
+    serverId: string,
+    confirmName: unknown,
+  ): Effect.fn.Return<void, HostedFailure, HostedServerDependencies> {
+    const dependencies = yield* HostedServerDependencies;
+    const row = yield* hostedCall(() =>
+      dependencies.hosts
+        .prepare(`SELECT ${ROW_COLUMNS} FROM hosted_servers WHERE server_id = ? AND owner_user_id = ?`)
+        .bind(serverId, user.id)
+        .first<HostedServerRow>(),
+    );
+    if (!row || row.observed_state === "deleted") return yield* notFound();
+    if (confirmName !== row.name) {
+      return yield* new HostedServerServiceError(
+        400,
+        "hosted_server_confirm_mismatch",
+        "Type the server name to delete it.",
       );
-      if (!row || row.observed_state === "deleted") return yield* notFound();
-      if (confirmName !== row.name) {
-        return yield* new HostedServerServiceError(
-          400,
-          "hosted_server_confirm_mismatch",
-          "Type the server name to delete it.",
-        );
-      }
-      yield* this.#cancelPlans(row);
-      yield* hostedCall(() =>
-        dependencies.hosts
-          .prepare("UPDATE hosted_servers SET desired_state = 'deleted', updated_at = ? WHERE server_id = ?")
-          .bind(dependencies.now(), serverId)
-          .run(),
+    }
+    yield* this.#cancelPlans(row);
+    yield* hostedCall(() =>
+      dependencies.hosts
+        .prepare("UPDATE hosted_servers SET desired_state = 'deleted', updated_at = ? WHERE server_id = ?")
+        .bind(dependencies.now(), serverId)
+        .run(),
+    );
+    this.#track(row, { name: "hosted_server_action", action: "deleted", plan: row.plan, size: row.size });
+    if (dependencies.billing)
+      yield* dependencies.billing.cancelServerPlans(row.owner_user_id, row.server_id).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            console.warn("Hosted server plan cancel failed.", {
+              serverId: row.server_id,
+              error: safeErrorCode(error),
+            });
+          }),
+        ),
       );
-      this.#track(row, { name: "hosted_server_action", action: "deleted", plan: row.plan, size: row.size });
-      if (dependencies.billing)
-        yield* dependencies.billing.cancelServerPlans(row.owner_user_id, row.server_id).pipe(
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              console.warn("Hosted server plan cancel failed.", {
-                serverId: row.server_id,
-                error: safeErrorCode(error),
-              });
-            }),
-          ),
-        );
-      yield* this.#finishDelete(yield* this.#requireRow(serverId));
-    },
-    (operation) => operation.pipe(Effect.provide(this.#layer)),
-  ).bind(this);
+    yield* this.#finishDelete(yield* this.#requireRow(serverId));
+  });
 
   readonly status = Effect.fn("HostedServerService.status")(
     function* (
@@ -1443,7 +1460,8 @@ export class HostedServerService {
         const reported = report.nextRunAt;
         const keepsNextRun = reported === undefined;
         const nextRunAt =
-          keepsNextRun || (reported !== null && reported > now && reported <= now + NEXT_RUN_MAX_AHEAD_MS)
+          keepsNextRun ||
+          (reported !== null && reported > now - PASSED_RUN_GRACE_MS && reported <= now + NEXT_RUN_MAX_AHEAD_MS)
             ? (reported ?? null)
             : null;
         const hostTruth = dependencies.hostTruth;
@@ -1465,12 +1483,7 @@ export class HostedServerService {
            RETURNING server_id, desired_state, observed_state, provider_sandbox_id, lease_until`,
                 )
                 .bind(keepsNextRun ? 1 : 0, nextRunAt, report.inUse ? 1 : 0, now, serverId, sessionTokenHash)
-                .first<
-                  Pick<
-                    HostedServerRow,
-                    "server_id" | "desired_state" | "observed_state" | "provider_sandbox_id" | "lease_until"
-                  >
-                >(),
+                .first<ReportedActivityRow>(),
             );
         if (written) {
           if (report.inUse && written.desired_state === "running") yield* this.#extendLease(written, now);
@@ -1498,7 +1511,7 @@ export class HostedServerService {
       const nextRunAt =
         reported === undefined
           ? row.next_run_at
-          : reported !== null && reported > now && reported <= now + NEXT_RUN_MAX_AHEAD_MS
+          : reported !== null && reported > now - PASSED_RUN_GRACE_MS && reported <= now + NEXT_RUN_MAX_AHEAD_MS
             ? reported
             : null;
       const active = report.inUse && row.desired_state === "running";
@@ -1524,14 +1537,7 @@ export class HostedServerService {
     sessionTokenHash: string,
     serverId: string,
     activity: { keepsNextRun: boolean; nextRunAt: number | null; inUse: boolean; now: number },
-  ): Effect.fn.Return<
-    Pick<
-      HostedServerRow,
-      "server_id" | "desired_state" | "observed_state" | "provider_sandbox_id" | "lease_until"
-    > | null,
-    HostedFailure,
-    HostedServerDependencies
-  > {
+  ): Effect.fn.Return<ReportedActivityRow | null, HostedFailure, HostedServerDependencies> {
     const dependencies = yield* HostedServerDependencies;
     const session = yield* hostedCall(() =>
       dependencies.database
@@ -1557,12 +1563,7 @@ export class HostedServerService {
           serverId,
           session.id,
         )
-        .first<
-          Pick<
-            HostedServerRow,
-            "server_id" | "desired_state" | "observed_state" | "provider_sandbox_id" | "lease_until"
-          >
-        >(),
+        .first<ReportedActivityRow>(),
     );
   });
 
@@ -1570,6 +1571,7 @@ export class HostedServerService {
     function* (
       this: HostedServerService,
       claim: unknown,
+      acceptsAnyServerName: boolean,
     ): Effect.fn.Return<HostedServerClaim, HostedFailure, HostedServerDependencies> {
       const dependencies = yield* HostedServerDependencies;
       if (!isString(claim) || claim.length < 16 || claim.length > 128) return yield* invalidClaim();
@@ -1594,17 +1596,33 @@ export class HostedServerService {
       const sessionId = crypto.randomUUID();
       const sessionToken = randomToken();
       const sessionTokenHash = yield* sha256(sessionToken).pipe(Effect.mapError(hostedFailure));
+      const hostTruth = dependencies.hostTruth;
       const poolStart = row.operator_host
         ? yield* hostedCall(() =>
             dependencies.hosts
-              .prepare(`SELECT ${ROW_COLUMNS} FROM hosted_servers WHERE server_id = ? AND ${POOL_FIRST_START_SQL}`)
-              .bind(row.server_id)
+              .prepare(
+                `SELECT ${ROW_COLUMNS} FROM hosted_servers WHERE server_id = ?
+                 AND (${POOL_FIRST_START_SQL} OR (? AND ${POOL_ACTIVATION_RETRY_SQL}))`,
+              )
+              .bind(row.server_id, hostTruth ? 1 : 0)
               .first<HostedServerRow>(),
           )
         : null;
-      const hostTruth = dependencies.hostTruth;
+      const readyEmail =
+        poolStart?.configuration && !poolStart.archived && poolStart.desired_state === "running"
+          ? [
+              dependencies.database
+                .prepare(
+                  `INSERT INTO custom_server_ready_emails(server_id, owner_user_id, queued_at, next_attempt_at)
+                   SELECT ?1, user_id, ?2, ?2 FROM auth_sessions
+                   WHERE id = ?3 AND expires_at > ?2 AND revoked_at IS NULL
+                   ON CONFLICT(server_id) DO NOTHING`,
+                )
+                .bind(row.server_id, now, sessionId),
+            ]
+          : [];
       const redeemed = hostTruth
-        ? yield* this.#redeemOrderedClaim(hostTruth, row, { claimHash, sessionId, sessionTokenHash, now })
+        ? yield* this.#redeemOrderedClaim(hostTruth, row, { claimHash, sessionId, sessionTokenHash, now }, readyEmail)
         : (yield* hostedCall(() =>
             dependencies.database.batch([
               dependencies.database
@@ -1648,6 +1666,7 @@ export class HostedServerService {
                   ]
                 : []),
               sessionDirectoryEntry(dependencies.database, "auth", sessionTokenHash),
+              ...readyEmail,
             ]),
           ))[0];
       if (!d1Wrote(redeemed)) return yield* invalidClaim();
@@ -1663,7 +1682,7 @@ export class HostedServerService {
       if (!user) return yield* invalidClaim();
       return {
         hostId: row.server_id,
-        name: row.name,
+        name: acceptsAnyServerName ? row.name : serverNameForOlderHost(row.name),
         sessionToken,
         user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatar_url },
       };
@@ -1676,6 +1695,7 @@ export class HostedServerService {
     hostTruth: D1Database,
     row: { server_id: string; owner_user_id: string; auth_session_id: string | null; operator_host: string | null },
     redeem: { claimHash: string; sessionId: string; sessionTokenHash: string; now: number },
+    readyEmail: D1PreparedStatement[],
   ): Effect.fn.Return<D1Result | undefined, HostedFailure, HostedServerDependencies> {
     const dependencies = yield* HostedServerDependencies;
     const { claimHash, sessionId, sessionTokenHash, now } = redeem;
@@ -1740,6 +1760,7 @@ export class HostedServerService {
           .prepare("UPDATE auth_sessions SET expires_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at = ?")
           .bind(PERSISTENT_SESSION_EXPIRES_AT, sessionId, now),
         sessionDirectoryEntry(dependencies.database, "auth", sessionTokenHash),
+        ...readyEmail,
       ]),
     ).pipe(Effect.tapError(() => revocationNotice));
     if (!d1Wrote(activated)) yield* revocationNotice;
@@ -1755,6 +1776,7 @@ export class HostedServerService {
       restored: unknown = undefined,
       failed: unknown = undefined,
       machineFault: unknown = undefined,
+      restoreZstd: unknown = undefined,
     ): Effect.fn.Return<HostedPoolAssignment, HostedFailure, HostedServerDependencies> {
       const dependencies = yield* HostedServerDependencies;
       if (!isString(hostId) || !POOL_HOST_PATTERN.test(hostId)) return yield* invalidPoolToken();
@@ -1830,7 +1852,11 @@ export class HostedServerService {
         yield* this.#releaseRestore(row, "its openbot-pool-wait cannot restore an archive · prepare it again");
         return { state: "waiting" };
       }
-      const restore = yield* this.#restoreOf(row.server_id, now);
+      const restore = yield* this.#restoreOf(row.server_id, now, restoreZstd === true);
+      if (restore === ZSTD_ARCHIVE_UNREADABLE) {
+        yield* this.#releaseRestore(row, "its openbot-pool-wait cannot read a Zstandard archive · prepare it again");
+        return { state: "waiting" };
+      }
       return restore ? { state: "assigned", serverId: row.server_id, claim, restore } : { state: "waiting" };
     },
     (operation) => operation.pipe(Effect.provide(this.#layer)),
@@ -1840,7 +1866,12 @@ export class HostedServerService {
     this: HostedServerService,
     serverId: string,
     now: number,
-  ): Effect.fn.Return<HostedArchiveRestore | null, HostedFailure, HostedServerDependencies> {
+    readsZstd: boolean,
+  ): Effect.fn.Return<
+    HostedArchiveRestore | typeof ZSTD_ARCHIVE_UNREADABLE | null,
+    HostedFailure,
+    HostedServerDependencies
+  > {
     const dependencies = yield* HostedServerDependencies;
     const archive = yield* hostedCall(() =>
       dependencies.hosts
@@ -1853,6 +1884,7 @@ export class HostedServerService {
         .first<StoredArchive>(),
     );
     if (!archive) return null;
+    if (isZstdArchive(archive.object_key) && !readsZstd) return ZSTD_ARCHIVE_UNREADABLE;
     return yield* archiveRestore(this.#archiveKeys, archive, now).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
@@ -2051,18 +2083,12 @@ export class HostedServerService {
         Effect.gen({ self: this }, function* () {
           let done = 0;
           for (const row of rows) {
-            const operationResult0 = yield* Effect.result(
-              Effect.gen({ self: this }, function* () {
-                yield* action(row);
-                done += 1;
-              }),
-            );
-            if (Result.isFailure(operationResult0)) {
-              const error = operationResult0.failure;
-
+            const outcome = yield* Effect.result(action(row));
+            if (Result.isFailure(outcome)) {
+              const error = outcome.failure;
               result.failed += 1;
               console.warn("Hosted server task failed.", { serverId: row.server_id, error: safeErrorCode(error) });
-            }
+            } else done += 1;
           }
           return done;
         });
@@ -2234,12 +2260,12 @@ export class HostedServerService {
                 `SELECT ${ROW_COLUMNS} FROM hosted_servers
              WHERE desired_state = 'running' AND observed_state = 'running' AND provider_sandbox_id IS NOT NULL
                AND COALESCE(last_active_at, 0) <= ? AND updated_at <= ?
-               AND (next_run_at IS NULL OR next_run_at <= ? OR next_run_at > ?) LIMIT ?`,
+               AND ${NO_ROUTINE_SOON_SQL} LIMIT ?`,
               )
               .bind(
                 now - IDLE_STOP_AFTER_MS,
                 now - IDLE_STOP_AFTER_MS,
-                now,
+                now - PASSED_RUN_GRACE_MS,
                 now + SCHEDULE_WAKE_BEFORE_MS,
                 TICK_BATCH_SIZE,
               )
@@ -2365,6 +2391,7 @@ export class HostedServerService {
           result.resized = yield* run(resizing.results, (row) => this.#resize(row));
         }),
       );
+      yield* step("late moves", this.#alertLateMoves(now));
       yield* step(
         "scheduled deletes",
         Effect.gen({ self: this }, function* () {
@@ -3060,7 +3087,7 @@ export class HostedServerService {
     const dependencies = yield* HostedServerDependencies;
     if (!this.#archiveKeys) return "the Worker has no archive keys";
     const now = dependencies.now();
-    if (!(yield* this.#restoreOf(row.server_id, now))) return "its archive cannot be opened";
+    if (!(yield* this.#restoreOf(row.server_id, now, true))) return "its archive cannot be opened";
     const seenAfter = now - POOL_SEEN_WITHIN_MS;
     const match = poolMatch(row);
     if (!match) return "invalid configuration";
@@ -3207,13 +3234,72 @@ export class HostedServerService {
     yield* this.#alertPool(`${free === 0 ? "🔴" : "🟠"} **Pool** ${location} ${product} · ${free} free left`);
   });
 
+  readonly #alertLateMoves = Effect.fn("HostedServerService.alertLateMoves")(function* (
+    this: HostedServerService,
+    now: number,
+  ): Effect.fn.Return<void, HostedFailure, HostedServerDependencies> {
+    if (!this.#poolAlert) return;
+    const dependencies = yield* HostedServerDependencies;
+    const late = yield* hostedCall(() =>
+      dependencies.hosts
+        .prepare(
+          `SELECT server_id, plan, operator_host, observed_state, move_started_at, late_ms FROM (
+             SELECT server_id, plan, operator_host, observed_state, move_started_at,
+               CASE WHEN move_started_at IS NOT NULL THEN ?1 - MAX(move_started_at + ?2, COALESCE(move_due_at, 0))
+                 ELSE ?1 - move_requested_at - ?3 END AS late_ms
+             FROM hosted_servers
+             WHERE desired_state = 'running' AND deletion_scheduled_at IS NULL
+               AND (move_started_at IS NOT NULL OR (move_requested_at IS NOT NULL AND observed_state = 'running')))
+           WHERE late_ms >= 0 AND late_ms % ?4 < ?5 ORDER BY late_ms DESC LIMIT ?6`,
+        )
+        .bind(
+          now,
+          MOVE_RUN_ALERT_AFTER_MS,
+          MOVE_WAIT_ALERT_AFTER_MS,
+          MOVE_ALERT_REPEAT_MS,
+          TICK_INTERVAL_MS,
+          TICK_BATCH_SIZE,
+        )
+        .all<{
+          server_id: string;
+          plan: string;
+          operator_host: string | null;
+          observed_state: string;
+          move_started_at: number | null;
+          late_ms: number;
+        }>(),
+    );
+    for (const row of late.results) {
+      const started = row.move_started_at !== null;
+      const since = row.move_started_at ?? now - row.late_ms - MOVE_WAIT_ALERT_AFTER_MS;
+      const minutes = Math.floor((now - since) / 60_000);
+      yield* this.#alertPool(
+        [
+          `🔴 **Move ${started ? "not finished" : "not started"}** · ${row.plan} server`,
+          row.server_id.slice(0, 8),
+          `${started ? "started" : "requested"} ${minutes} min ago`,
+          ...(started
+            ? [
+                `${Math.floor(row.late_ms / 60_000)} min after its limit`,
+                row.observed_state === "running" ? "the server still runs" : "the server is offline",
+              ]
+            : []),
+          ...(row.operator_host ? [row.operator_host] : []),
+          "examine the pool operator",
+        ].join(" · "),
+        BACKEND_TEAM_ROLE_ID,
+      );
+    }
+  });
+
   readonly #alertPool = Effect.fn("HostedServerService.alertPool")(function* (
     this: HostedServerService,
     text: string,
+    mentionRoleId?: string,
   ): Effect.fn.Return<void, never, HostedServerDependencies> {
     if (!this.#poolAlert) return;
     const dependencies = yield* HostedServerDependencies;
-    dependencies.schedule(this.#poolAlert(text));
+    dependencies.schedule(this.#poolAlert(text, mentionRoleId));
   });
 
   readonly #leavePoolMachine = Effect.fn("HostedServerService.leavePoolMachine")(function* (
@@ -3469,9 +3555,8 @@ export class HostedServerService {
     );
     if (!d1Wrote(ended)) return;
     this.#track(row, { name: "hosted_server_action", action: "plan_stopped", plan: row.plan, size: row.size });
-    return yield* Effect.gen({ self: this }, function* () {
-      yield* this.#stop(yield* this.#requireRow(row.server_id));
-    }).pipe(
+    return yield* this.#requireRow(row.server_id).pipe(
+      Effect.flatMap((current) => this.#stop(current)),
       Effect.catch((error) =>
         Effect.sync(() => {
           console.warn("Hosted server stop failed.", { serverId: row.server_id, error: safeErrorCode(error) });
@@ -3490,10 +3575,9 @@ export class HostedServerService {
     if (!boat || !sandboxId || row.observed_state === "stopping" || row.observed_state === "stopped") {
       return;
     }
-    const operationResult1 = yield* Effect.result(boat.stopSandbox(sandboxId));
-    if (Result.isFailure(operationResult1)) {
-      const error = operationResult1.failure;
-
+    const stopped = yield* Effect.result(boat.stopSandbox(sandboxId));
+    if (Result.isFailure(stopped)) {
+      const error = stopped.failure;
       if (error instanceof BoatApiError && error.status === 409) {
         yield* this.#refresh(row);
         return;
@@ -3517,14 +3601,21 @@ export class HostedServerService {
     now: number,
   ): Effect.fn.Return<void, HostedFailure, HostedServerDependencies> {
     const dependencies = yield* HostedServerDependencies;
+    const checkedAt = dependencies.now();
     const idle = yield* hostedCall(() =>
       dependencies.hosts
         .prepare(
           `UPDATE hosted_servers SET desired_state = 'idle', updated_at = ?
          WHERE server_id = ? AND desired_state = 'running' AND observed_state = 'running'
-           AND COALESCE(last_active_at, 0) <= ? AND operator_host IS NULL`,
+           AND COALESCE(last_active_at, 0) <= ? AND operator_host IS NULL AND ${NO_ROUTINE_SOON_SQL}`,
         )
-        .bind(dependencies.now(), row.server_id, now - IDLE_STOP_AFTER_MS)
+        .bind(
+          checkedAt,
+          row.server_id,
+          now - IDLE_STOP_AFTER_MS,
+          checkedAt - PASSED_RUN_GRACE_MS,
+          checkedAt + SCHEDULE_WAKE_BEFORE_MS,
+        )
         .run(),
     );
     if (!d1Wrote(idle)) return;
@@ -3630,9 +3721,8 @@ export class HostedServerService {
         "The payment for this server finished. Delete it again to cancel the plan with no refund.",
       );
     }
-    return yield* Effect.gen({ self: this }, function* () {
-      yield* billing.cancelServerPlans(row.owner_user_id, row.server_id).pipe(Effect.mapError(hostedFailure));
-    }).pipe(
+    return yield* billing.cancelServerPlans(row.owner_user_id, row.server_id).pipe(
+      Effect.mapError(hostedFailure),
       Effect.catch((error) =>
         Effect.gen({ self: this }, function* () {
           console.warn("Hosted server plan cancel failed.", { serverId: row.server_id, error: safeErrorCode(error) });
@@ -3663,12 +3753,11 @@ export class HostedServerService {
     this: HostedServerService,
     sessionId: string,
   ): Effect.fn.Return<"closed" | "paid" | null, HostedFailure, HostedServerDependencies> {
-    const dependencies = yield* HostedServerDependencies;
-    return yield* Effect.gen({ self: this }, function* () {
-      return dependencies.billing
-        ? (yield* dependencies.billing.closeCheckout(sessionId).pipe(Effect.mapError(hostedFailure))).status
-        : null;
-    }).pipe(
+    const { billing } = yield* HostedServerDependencies;
+    if (!billing) return null;
+    return yield* billing.closeCheckout(sessionId).pipe(
+      Effect.mapError(hostedFailure),
+      Effect.map((closed) => closed.status),
       Effect.catch((error) =>
         Effect.sync(() => {
           console.warn("Checkout close failed.", { error: safeErrorCode(error) });
@@ -3717,9 +3806,7 @@ export class HostedServerService {
     this: HostedServerService,
     row: HostedServerRow,
   ): Effect.fn.Return<void, HostedFailure, HostedServerDependencies> {
-    return yield* Effect.gen({ self: this }, function* () {
-      yield* this.#wake(row, "message");
-    }).pipe(
+    return yield* this.#wake(row, "message").pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
           console.warn("Hosted server wake failed.", { serverId: row.server_id, error: safeErrorCode(error) });
@@ -3829,10 +3916,9 @@ export class HostedServerService {
     const boat = dependencies.boat;
     if (!boat || !sandboxId) return;
     const size = row.pending_size;
-    const operationResult2 = yield* Effect.result(boat.resumeSandbox(sandboxId, LEASE_TTL_SECONDS, size ?? undefined));
-    if (Result.isFailure(operationResult2)) {
-      const error = operationResult2.failure;
-
+    const resumed = yield* Effect.result(boat.resumeSandbox(sandboxId, LEASE_TTL_SECONDS, size ?? undefined));
+    if (Result.isFailure(resumed)) {
+      const error = resumed.failure;
       if (size && error instanceof BoatApiError && error.code === "type_too_small") {
         console.warn("Hosted server resize refused.", { serverId: row.server_id, error: safeErrorCode(error) });
         yield* hostedCall(() =>
@@ -3905,7 +3991,7 @@ export class HostedServerService {
       );
       this.#track(row, { name: "hosted_server_action", action: "resized", plan: row.plan, size });
     }
-    if (operationResult2.success) dependencies.schedule(startOpenBot(boat, row.server_id, sandboxId, "held resume"));
+    if (resumed.success) dependencies.schedule(startOpenBot(boat, row.server_id, sandboxId, "held resume"));
   });
 
   readonly #observe = Effect.fn("HostedServerService.observe")(function* (
@@ -3969,14 +4055,12 @@ export class HostedServerService {
       const boat = dependencies.boat;
       if (!boat)
         return yield* new HostedServerServiceError(503, "hosting_not_configured", "Hosting is not configured.");
-      const operationResult3 = yield* Effect.result(boat.deleteSandbox(sandboxId));
-      if (Result.isFailure(operationResult3)) {
-        const error = operationResult3.failure;
-
+      const deleted = yield* Effect.result(boat.deleteSandbox(sandboxId));
+      if (Result.isFailure(deleted)) {
         return yield* new HostedServerServiceError(
           502,
           "hosted_server_provider_failed",
-          `Deletion failed: ${safeErrorCode(error)}`,
+          `Deletion failed: ${safeErrorCode(deleted.failure)}`,
         );
       }
     }
@@ -4074,14 +4158,13 @@ export class HostedServerService {
       );
       return (yield* boat.createSandbox(request)).id;
     }).pipe(
-      Effect.catch((error) =>
-        Effect.gen({ self: this }, function* () {
-          return yield* new HostedServerServiceError(
+      Effect.mapError(
+        (error) =>
+          new HostedServerServiceError(
             502,
             "hosted_server_provider_failed",
             `Deletion failed: ${safeErrorCode(error)}`,
-          );
-        }),
+          ),
       ),
     );
   });
