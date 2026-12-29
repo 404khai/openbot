@@ -1854,6 +1854,7 @@ export class TurnLifecycle {
           .some(({ delivery }) => delivery.status === "starting" || delivery.status === "running")
       ) {
         this.#traces.drop(turnId);
+        this.#memories.dropReferences(turnId);
         this.#showFinishedReplies(this.#replyMask.finishTurn(turnId));
         this.#noUpdateSteps.delete(turnId);
         this.#heldQuietAnswers.delete(turnId);
@@ -4583,6 +4584,7 @@ export class TurnLifecycle {
         this.#compaction.threadTurnEnded(threadId);
         if (this.#compaction.isCompactionTurn(threadId, turnId)) {
           this.#runningTurns.delete(turnId);
+          this.#memories.dropReferences(turnId);
           this.#forgetItemTurns(turnId);
           this.#noteRefusedCompaction(agentId, threadId, turnId, source.provider, endError);
           this.#compaction.finish(agentId, threadId, status, turn?.nothingToCompact === true);
@@ -7372,6 +7374,7 @@ export class TurnLifecycle {
             Effect.andThen(
               Effect.sync(() => {
                 this.#completingTurns.delete(turnId);
+                this.#memories.dropReferences(turnId);
                 this.#openBotStops.delete(turnId);
                 this.#forgetItemTurns(turnId);
                 this.#quietChannelTurns.delete(turnId);
@@ -7449,6 +7452,7 @@ export class TurnLifecycle {
     this.#quietEmptyAnswers.delete(turnId);
     this.#clearQuietEnd(turnId);
     this.#markEnded(turnId);
+    this.#memories.dropReferences(turnId);
     this.#instructions.dropTurn(agentId, turnId);
     const trace = this.#finishTrace(
       agentId,
