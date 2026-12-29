@@ -1810,10 +1810,31 @@ new session (#18983). No row, no body, or a body that matches nothing keeps
 OpenCode 2.3.0 also sends each HTTP 401 and 403 of a provider as this `-32000`, with no status, also
 when a firewall blocks a VPN address (#10166). The client's `providerKeyStored` option then reads
 OpenCode's own store (`hasOpenCodeProviderKey` in `opencode-usage.ts`): an active `credential` row
-of OpenCode 2, an `auth.json` entry, or `OPENCODE_AUTH_CONTENT`. With a key for the provider, the
-flavor shows `error.provider.opencodeProviderRefused`: the provider refused the request, and a VPN,
-a proxy or a blocked country can be the cause. A key in an environment variable or a config file is
-not found, so the text stays `error.provider.opencodeAuthRequired`.
+of OpenCode 2, an `auth.json` entry, or `OPENCODE_AUTH_CONTENT`. It also reads the user's OpenCode
+config files (`openCodeUserConfigSecrets` in `opencode-agent-defaults.ts`): `config.json`,
+`opencode.json` and `opencode.jsonc` in the global config folders, `OPENCODE_CONFIG`, and
+`opencode.json(c)` and `.opencode/opencode.json(c)` from the agent folder up to the folder that holds
+`.git`. An `apiKey`, `authToken`, `accessToken` or `gatewayApiKey` in `provider.<id>.options`
+(OpenCode 1) or `providers.<id>.settings` (OpenCode 2) is a key when it is not empty after OpenBot
+replaces its `{env:…}` and `{file:…}` references, as OpenCode does. A reference to an unset variable
+or a missing file is no key (#32530). Each provider entry is decoded alone, so one bad entry does not
+hide the others. OpenBot does not read the user's `OPENCODE_CONFIG_CONTENT`: it replaces that variable
+for OpenCode. A key only in an environment variable is not found, so the text stays
+`error.provider.opencodeAuthRequired`.
+
+With a key for the provider, the flavor shows the provider's message from the stored row:
+`error.provider.opencodeProviderRefusedReason`. The rules for the reason of a custom provider below
+apply: one line, under the 300 characters of the chat, and no web page or raw JSON. One word, such as
+`Forbidden`, is no reason, as for OpenCode Go. With no such reason, a 401 shows `error.provider.opencodeProviderKeyRefused`, and other statuses show
+`error.provider.opencodeProviderRefused`: the provider refused the request, and a VPN, a proxy or a
+blocked country can be the cause.
+
+`providerRefusal` replaces these values in the message with `[redacted]`: each option of a
+provider in the config with a secret name (such as `apiKey` or `secretAccessKey`) and its secret
+headers (`isSecretHeader`), with their resolved references and also without an auth scheme such as
+`Bearer`, the keys and tokens in `auth.json` (or `OPENCODE_AUTH_CONTENT`) and in
+the active `credential` rows, and the values of the `*_API_KEY` and `*_TOKEN` variables of the agent.
+Then the client's redaction masks the known key formats.
 
 For a custom provider with a saved key or secret header, OpenBot also shows the provider's message from
 that row (`error.provider.customEndpointRefusalReason`, #9172), for example a rate limit or a blocked
