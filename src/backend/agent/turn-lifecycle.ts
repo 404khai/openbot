@@ -200,7 +200,11 @@ import {
   reportedRetryAfter,
   usageLimitCause,
 } from "./provider-diagnostics";
-import { PROVIDER_BACKGROUND_WORK_WAIT_MS, type ProviderRuntime } from "./provider-runtime";
+import {
+  PROVIDER_BACKGROUND_WORK_WAIT_MS,
+  type ProviderOperationFailed,
+  type ProviderRuntime,
+} from "./provider-runtime";
 import { newestFiles, readFilePaths } from "./refused-files";
 import { type FinishedReply, ReplyMask } from "./reply-mask";
 import {
@@ -4025,7 +4029,10 @@ export class TurnLifecycle {
     }
   }
 
-  readonly handleNotification = Effect.fn("TurnLifecycle.handleNotification")(function* (
+  readonly handleNotification: (
+    notification: AppServerNotification,
+    source: AgentClient,
+  ) => Effect.Effect<void, ProviderOperationFailed> = Effect.fn("TurnLifecycle.handleNotification")(function* (
     this: TurnLifecycle,
     notification: AppServerNotification,
     source: AgentClient,
@@ -4409,6 +4416,28 @@ export class TurnLifecycle {
         if (turn?.handledCommand === true) keepBounded(this.#handledCommandTurns, turnId, true);
         const reported = getString(turn, "status") ?? "completed";
         if (this.#leftForRestartRecovery(agentId, threadId, turnId, reported, turn?.quietStop === true)) return;
+        const resultError = getRecord(turn, "error");
+        const safetyBlocked = isCodexSafetyBlock(source.provider, resultError);
+        if (
+          reported === "failed" &&
+          source.provider === "codex" &&
+          this.#runningTurns.has(turnId) &&
+          getString(resultError, "message") &&
+          !safetyBlocked &&
+          !this.#turnErrors.has(turnId)
+        ) {
+          yield* this.handleNotification(
+            { method: "error", params: { threadId, turnId, error: resultError, willRetry: false } },
+            source,
+          );
+          if (this.#completingTurns.has(turnId) || this.#endedTurns.has(turnId)) return;
+        }
+        const silentFailure =
+          reported === "failed" &&
+          !safetyBlocked &&
+          this.#runningTurns.get(turnId)?.produced === false &&
+          !this.#quietEmptyAnswers.has(turnId) &&
+          this.#hooks.mayFailOver(agentId, turnId);
         if (
           reported === "interrupted" &&
           turn?.quietStop === true &&
@@ -4420,9 +4449,11 @@ export class TurnLifecycle {
         const ending = this.#runningTurns.get(turnId);
         if (ending && ending.narrationLaterTools.size > 0) ending.narration = null;
         const rejected =
-          reported === "completed" &&
+          (reported === "completed" || silentFailure) &&
           turn?.handledCommand !== true &&
-          ((turn?.modelAnswered !== true && this.#channelPromptBlocked(agentId, threadId, turnId, source)) ||
+          ((reported === "completed" &&
+            turn?.modelAnswered !== true &&
+            this.#channelPromptBlocked(agentId, threadId, turnId, source)) ||
             this.#holdNoAnswer(
               agentId,
               threadId,
