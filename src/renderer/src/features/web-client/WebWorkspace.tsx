@@ -1913,8 +1913,10 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   const gameStudioReady = (serverId: string) => createSupported() && gameStudioAllowed() && server()?.id === serverId;
   const connectGameStudioProvider = () => (providerSettings() ? () => openProviderSettings(null) : undefined);
   closePageWhen("game-studio", () => !gameStudioAllowed());
+  const isStudioAgent = (id: string) => workspace.state.studioProjects.some((project) => project.id === id);
+  const canOpenAgent = (id: string) => !isStudioAgent(id) || (gameStudioHost() !== undefined && gameStudioAllowed());
   function openStudioProject(id: string): boolean {
-    if (!workspace.state.studioProjects.some((project) => project.id === id)) return false;
+    if (!isStudioAgent(id)) return false;
     const hostId = gameStudioHost();
     if (hostId && gameStudioAllowed()) {
       gameStudioDraft().selectProject(id);
@@ -5453,6 +5455,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                         discard: (id, serverId) => runtime.agent.discardDraftAttachment(id, serverId),
                       }}
                       agents={workspace.profiles()}
+                      namedAgents={workspace.namedProfiles()}
                       mediaApproval={mediaApproval}
                       onOpenLink={(url) => void openWebLink(url)}
                       onAttachmentAction={(attachment) =>
@@ -5570,6 +5573,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                         agent={undefined}
                         agents={workspace.profiles()}
                         mentionAgents={channelView.mentionAgents()}
+                        namedAgents={workspace.namedProfiles()}
+                        canOpenAgent={canOpenAgent}
                         modelOptions={[]}
                         messages={channelView.messages()}
                         unreadCount={channelView.unreadCount()}
@@ -5714,6 +5719,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                   agent={conversationAgent()}
                   agents={workspace.profiles()}
                   mentionAgents={mentionAgents()}
+                  namedAgents={workspace.namedProfiles()}
+                  canOpenAgent={canOpenAgent}
                   availableRoutineIds={availableRoutineIds()}
                   routines={routineSnapshot()?.routines}
                   modelOptions={models()}
@@ -5781,7 +5788,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                   threadApprovalsComplete={view.approvalsComplete()}
                   browserTakeover={browserTakeover()}
                   onSelectAgent={(id, tabId) => {
-                    if (tabId !== undefined) agentThreads()?.tabs.open(id, tabId);
+                    if (tabId !== undefined && !isStudioAgent(id)) agentThreads()?.tabs.open(id, tabId);
                     setMobilePane("conversation");
                     void select(id);
                   }}
