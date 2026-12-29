@@ -553,6 +553,9 @@ const MARKETPLACE_APP_PLATFORMS: Readonly<Record<string, readonly string[]>> = {
   whatsapp: ["whatsapp", "whatsapp-agent"],
 };
 
+const WHATSAPP_CONNECT_WAYS =
+  ' WhatsApp connects in two ways, and Marketplace > Apps > WhatsApp is not the same on a computer and in the OpenBot phone app. On a computer (the desktop app or openbot.run/app) it has both ways. One: an API key from Settings > Agents in the WhatsApp app on the phone. That menu is in WhatsApp, not in OpenBot, so no OpenBot role hides it, but not every WhatsApp account has it. Two: a linked number with a QR code, with "Link a number instead" in the connect dialog or the switch "Link a number as a device". When the user has no Agents menu in WhatsApp, tell them to use the second way. In the OpenBot phone app, that page has only a linked number, with a pairing code: "Link WhatsApp", then "Get code". It has no API key, no QR code and no switch, so do not send a user of the phone app to Settings > Agents.';
+
 const LINKED_NUMBER_DOWN_STATES: ReadonlySet<string> = new Set(["connecting", "reconnecting", "error"]);
 
 const PIN_REFUSALS: Record<AgentPinRefusal, string> = {
@@ -4274,7 +4277,7 @@ export class OpenBotToolRouter {
         next:
           args.app === "github"
             ? `The card is in ${cardPlace}. When you can do the task now another way, such as with gh, git, or public pages, do it, and tell the user in one sentence that connecting GitHub in Marketplace > Apps > GitHub also signs in gh and git. Otherwise end your answer: tell the user to connect GitHub there.${channelPath}`
-            : `The card is in ${cardPlace}. When you can do the task now another way, such as with web search, the shell, or the browser, do it, and mention the card in one sentence. Otherwise end your answer: tell the user to connect the app with the card or in Marketplace, on the Apps tab, so that every agent can use it directly; you have no tools for it until then.${channelPath}`,
+            : `The card is in ${cardPlace}. When you can do the task now another way, such as with web search, the shell, or the browser, do it, and mention the card in one sentence. Otherwise end your answer: tell the user to connect the app with the card or in Marketplace, on the Apps tab, so that every agent can use it directly; you have no tools for it until then.${args.app === "whatsapp" ? WHATSAPP_CONNECT_WAYS : ""}${channelPath}`,
       });
     }
 
