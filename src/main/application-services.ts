@@ -970,6 +970,8 @@ export interface ApplicationServices extends RemoteSessionServices {
   teamWebRtcBridge: TeamWebRtcBridge;
   mcpOAuth: McpOAuth;
   signInRelayClient: SignInRelayClient;
+  signInRelayHost: SignInRelayHost;
+  signInRedirectUrl: string | undefined;
   localSignInPages: LocalSignInPages;
   messagingInstallAttempts: MessagingInstallAttempts;
   relayedMessagingInstalls: RelayedMessagingInstalls | null;
@@ -3996,6 +3998,7 @@ export async function createApplicationServices({
       discard: (ids) => Effect.forEach(ids, (id) => Effect.ignore(mailbox.discardDraft(id)), { discard: true }),
     },
     agentIds: () => service.listAgents().map((agent) => agent.id),
+    microsoft: { fetch: sessionFetch },
   });
   const receiveEmailArrival = Effect.fn("receiveEmailArrival")(function* (arrival: EmailArrival) {
     if (!workflowsOpen || !workflowRuntime.matchesEmail(arrival)) return;
@@ -6663,6 +6666,8 @@ export async function createApplicationServices({
     teamWebRtcBridge,
     mcpOAuth,
     signInRelayClient,
+    signInRelayHost,
+    signInRedirectUrl: mcpOAuthRedirect?.redirectUrl,
     localSignInPages,
     messagingInstallAttempts: new MessagingInstallAttempts(),
     relayedMessagingInstalls: desktop && remoteServers ? new desktop.RelayedMessagingInstalls(remoteServers) : null,
