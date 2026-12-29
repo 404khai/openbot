@@ -24,6 +24,7 @@ const PAGE_WORK = new Set(["Document", "XHR", "Fetch"]);
 const NETWORK_NO_BODIES = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 };
 const SCREENSHOT_WAIT_MS = 15_000;
 const SEND_WAIT_MS = 20_000;
+const CLICK_ATTEMPTS = 3;
 const TAB_NOT_ANSWERING =
   "The tab did not answer in time, so OpenBot stopped this action. The action may have happened: read the page before you try again.";
 const OTHER_EXTENSION_REFUSAL = /Cannot access a chrome-extension:\/\/ URL of different extension/iu;
@@ -1201,11 +1202,12 @@ async function locate(
   focus: boolean,
   purpose: "click" | "type" | "select",
   multiline = false,
+  again = false,
 ): Promise<Located> {
   const interactive = purpose === "select" ? "select" : INTERACTIVE;
   const frame = frameOf(id, target);
   const gone = `No element matches ${targetWords(target)}. Take a new snapshot.`;
-  const input = { target, focus, interactive, shadowRoots: SHADOW_ROOTS, purpose, multiline };
+  const input = { target, focus, interactive, shadowRoots: SHADOW_ROOTS, purpose, multiline, again };
   const value: DynamicRecord = await inPage(id, pageLocate, input, frame).catch((error: unknown) => {
     if (!frame) throw error;
     quietUnlessLost(error);
@@ -1230,17 +1232,42 @@ async function locate(
   return { x: x + (box?.x ?? 0), y: y + (box?.y ?? 0), label, href, download, password, payment, dropdown };
 }
 
-async function mouseClick(id: number, x: number, y: number): Promise<void> {
-  await send(id, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-  await send(id, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-  await send(id, "Input.dispatchMouseEvent", {
-    type: "mouseReleased",
-    x,
-    y,
-    button: "left",
-    buttons: 0,
-    clickCount: 1,
-  });
+async function mouseStep(
+  id: number,
+  type: "mouseMoved" | "mousePressed" | "mouseReleased",
+  { x, y }: { x: number; y: number },
+): Promise<void> {
+  const button = { button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 };
+  const params: ProtocolParams = type === "mouseMoved" ? { type, x, y } : { type, x, y, ...button };
+  await send(id, "Input.dispatchMouseEvent", params);
+}
+
+async function clickTarget(id: number, target: ClientBrowserTarget, found: Located): Promise<void> {
+  const guarded = !("x" in target);
+  const frame = frameOf(id, target);
+  let point = found;
+  for (let attempt = 1; ; attempt += 1) {
+    await mouseStep(id, "mouseMoved", point);
+    if (guarded) await inPage(id, pageGuardPress, null, frame).catch(quietUnlessLost);
+    await mouseStep(id, "mousePressed", point);
+    const press = guarded ? await inPage(id, pagePressMissed, { end: false }, frame).catch(quiet) : null;
+    await mouseStep(id, "mouseReleased", point);
+    if (press?.missed !== true) return;
+    await inPage(id, pagePressMissed, { end: true }, frame).catch(quiet);
+    if (attempt === CLICK_ATTEMPTS)
+      throw new BrowserCommandError(
+        "failed",
+        `Nothing was clicked. Another part of the page was in the place of ${found.label}, for example because the page moved. Take a new snapshot.`,
+      );
+    point = await locate(id, target, false, "click", false, true);
+    if (point.label !== found.label || point.href !== found.href || point.download !== found.download)
+      throw new BrowserCommandError(
+        "failed",
+        `Nothing was clicked. The page moved and changed ${found.label}. Take a new snapshot.`,
+      );
+    await overlay(id, "click", point.x, point.y);
+    agentControls(id);
+  }
 }
 
 async function click(
@@ -1261,7 +1288,7 @@ async function click(
   const {
     value: { tab },
     downloads,
-  } = await context.watchDownloads(url, found.download, () => afterAction(id, () => mouseClick(id, found.x, found.y)));
+  } = await context.watchDownloads(url, found.download, () => afterAction(id, () => clickTarget(id, target, found)));
   const files = downloads.length ? ` ${downloads.join(" ")}` : "";
   return result(`Clicked ${found.label}.${movedText(from, tab)}${files}`, tab);
 }
@@ -1976,6 +2003,42 @@ function pageSelect(values: string[]) {
   };
 }
 
+function pageGuardPress(_input: null) {
+  const LIFE_MS = 5_000;
+  const until = Date.now() + LIFE_MS;
+  const target = globalThis.openbotTarget?.element.deref();
+  const cover = globalThis.openbotTarget?.cover?.deref();
+  const types = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "dblclick", "contextmenu"];
+  let missed: boolean | undefined;
+  const listener = (event: Event) => {
+    if (!event.isTrusted || Date.now() > until) return;
+    if (missed === undefined) {
+      const path = event.composedPath();
+      missed = Boolean(target?.isConnected && !path.includes(target) && !(cover && path[0] === cover));
+    }
+    if (!missed) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  globalThis.openbotPressGuard?.end();
+  for (const type of types) window.addEventListener(type, listener, true);
+  globalThis.openbotPressGuard = {
+    missed: () => missed === true,
+    end: () => {
+      for (const type of types) window.removeEventListener(type, listener, true);
+      globalThis.openbotPressGuard = undefined;
+    },
+  };
+  return { guarded: true };
+}
+
+function pagePressMissed(input: { end: boolean }) {
+  const guard = globalThis.openbotPressGuard;
+  const missed = guard?.missed() ?? false;
+  if (input.end || !missed) guard?.end();
+  return { missed };
+}
+
 function pageLocate(input: {
   target: ClientBrowserTarget;
   focus: boolean;
@@ -1983,6 +2046,7 @@ function pageLocate(input: {
   shadowRoots: number;
   purpose: "click" | "type" | "select";
   multiline: boolean;
+  again: boolean;
 }) {
   const { target } = input;
   const visible = (element: Element) => {
@@ -2046,8 +2110,20 @@ function pageLocate(input: {
       field.matches(`${fields}, [role=textbox], [role=combobox], [role=searchbox]`)
     );
   };
+  const shownAt = (x: number, y: number) => {
+    let shown = document.elementsFromPoint(x, y).find((found) => found.localName !== "openbot-agent-overlay") ?? null;
+    while (shown?.shadowRoot) {
+      const inner = shown.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === shown) break;
+      shown = inner;
+    }
+    return shown;
+  };
   let element: Element | null = null;
-  if ("ref" in target) {
+  if (input.again) {
+    const found = globalThis.openbotTarget?.element.deref();
+    element = found?.isConnected ? found : null;
+  } else if ("ref" in target) {
     const found = globalThis.openbotRefs?.get(target.ref)?.deref();
     element = found?.isConnected ? found : null;
   } else if ("css" in target) {
@@ -2099,14 +2175,7 @@ function pageLocate(input: {
     }
     if (namedDropdown && !(element && takesText(element))) element = namedDropdown;
   } else {
-    element =
-      document.elementsFromPoint(target.x, target.y).find((found) => found.localName !== "openbot-agent-overlay") ??
-      null;
-    while (element?.shadowRoot) {
-      const inner = element.shadowRoot.elementFromPoint(target.x, target.y);
-      if (!inner || inner === element) break;
-      element = inner;
-    }
+    element = shownAt(target.x, target.y);
   }
   if (!element) return { found: false };
   const field = fieldOf(element);
@@ -2136,10 +2205,17 @@ function pageLocate(input: {
     x = target.x;
     y = target.y;
   } else {
-    element.scrollIntoView({ block: "center", inline: "center" });
+    element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     const box = element.getBoundingClientRect();
     x = box.left + box.width / 2;
     y = box.top + box.height / 2;
+    const shown = shownAt(Math.round(x), Math.round(y));
+    let above = shown;
+    while (above && above !== element) above = aboveInClickPath(above);
+    globalThis.openbotTarget = {
+      element: new WeakRef(element),
+      cover: shown && !above ? new WeakRef(shown) : undefined,
+    };
   }
   if (input.focus && field instanceof HTMLElement) {
     field.focus();
