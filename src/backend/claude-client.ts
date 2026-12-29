@@ -30,7 +30,11 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { attachmentMimeTypeForName } from "@openbot/contracts/attachment-files";
-import { CLAUDE_JOINED_REPLY_SEPARATOR, claudeEndedReplyItemId } from "@openbot/contracts/conversation-narration";
+import {
+  CLAUDE_JOINED_REPLY_SEPARATOR,
+  claudeEndedReplyItemId,
+  claudeNoteBeforeSteersOwner,
+} from "@openbot/contracts/conversation-narration";
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
   type AgentContextCategoryUsage,
@@ -498,6 +502,7 @@ interface ActiveTurn {
   modelStep: "idle" | "working" | "reply";
   writesFileChange: boolean;
   heldSteers: SDKUserMessage[];
+  steersUnreadAtText: Set<string>;
   stopHookBlocked: boolean;
   reacted: boolean;
   endsQuiet: boolean;
@@ -635,7 +640,7 @@ interface ThreadRuntime {
   answered: boolean;
   promptIds: Set<string>;
   nextTurnId: string | null;
-  unreadSteers: Map<string, { deliveryId: string; turnId: string; startedAfterTurn?: true }>;
+  unreadSteers: Map<string, { deliveryId: string; turnId: string; queued?: boolean; startedAfterTurn?: true }>;
   steers: Semaphore.Semaphore;
   modelChanges: Semaphore.Semaphore;
   nextModel: { model: string; effort: string } | null;
@@ -4093,6 +4098,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       modelStep: "idle",
       writesFileChange: false,
       heldSteers: [],
+      steersUnreadAtText: new Set<string>(),
       stopHookBlocked: false,
       reacted: false,
       endsQuiet: false,
@@ -4254,6 +4260,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     takePrompt(runtime, messageId);
     turn.messageIds.add(messageId);
     if (clientId) runtime.unreadSteers.set(messageId, { deliveryId: clientId, turnId: turn.id });
+    if (turn.text && clientId && isUuid(clientId)) turn.steersUnreadAtText.add(clientId);
     const { notes, text } = readPromptText(params);
     const notesBeforeText = tasks?.bash && !text.startsWith("/") ? [BASH_STEER_NOTE] : notes;
     const steer: SDKUserMessage = {
@@ -4327,8 +4334,19 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   #noteSteerLifecycle(runtime: ThreadRuntime, uuid: unknown, state: unknown): void {
     const steer = isString(uuid) ? runtime.unreadSteers.get(uuid) : undefined;
     if (!isString(uuid) || !steer) return;
+    if (state === "queued") {
+      steer.queued = isUuid(steer.deliveryId);
+      const turn = runtime.activeTurn;
+      if (steer.queued && turn?.text && turn.id === steer.turnId) turn.steersUnreadAtText.add(steer.deliveryId);
+    }
     if (state === "started" && !runtime.activeTurn) steer.startedAfterTurn = true;
     else if (state === "started" || steer.startedAfterTurn) runtime.unreadSteers.delete(uuid);
+  }
+
+  #unreadSteerIds(runtime: ThreadRuntime, turn: ActiveTurn): string[] {
+    return [...runtime.unreadSteers.values()].flatMap(({ deliveryId, turnId, queued }) =>
+      queued && turnId === turn.id ? [deliveryId] : [],
+    );
   }
 
   #releaseHeldSteers(runtime: ThreadRuntime, now: boolean): void {
@@ -5319,7 +5337,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const shownText = text.trim();
     if (!shownText) return;
     this.#speakText(runtime, turn, shownText, true);
-    this.#emitNarration(runtime, turn, shownText, `${turn.id}:narration:${turn.narrationCount}`);
+    const owner = claudeNoteBeforeSteersOwner(turn.id, this.#unreadSteerIds(runtime, turn));
+    this.#emitNarration(runtime, turn, shownText, `${owner}:narration:${turn.narrationCount}`);
   }
 
   #setThinkingBlock(runtime: ThreadRuntime, key: string, text: string, streamed: boolean): void {
@@ -5366,6 +5385,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   #bufferText(runtime: ThreadRuntime, delta: string): void {
     const turn = runtime.activeTurn;
     if (!turn || !delta) return;
+    if (!turn.text) turn.steersUnreadAtText = new Set(this.#unreadSteerIds(runtime, turn));
     turn.text += delta;
     turn.seenText += delta;
     this.#speakText(runtime, turn, delta, false);
@@ -5477,16 +5497,18 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const text = turn.text;
     const holdsEndedReply = turn.replyEnded || turn.joinedReply !== null;
     const hiddenReply = holdsEndedReply && isQuietLine(text);
+    const owner = claudeNoteBeforeSteersOwner(turn.id, [...turn.steersUnreadAtText]);
     const id =
       holdsEndedReply && !hiddenReply
-        ? claudeEndedReplyItemId(turn.id, turn.narrationCount)
-        : `${turn.id}:narration:${turn.narrationCount}${hiddenReply ? ":silent" : idSuffix}`;
+        ? claudeEndedReplyItemId(owner, turn.narrationCount)
+        : `${owner}:narration:${turn.narrationCount}${hiddenReply ? ":silent" : idSuffix}`;
     const shownText = finalReplyText(turn);
     turn.replyEnded = false;
     turn.joinedReply = null;
     this.#speakText(runtime, turn, "", true);
     this.#emitNarration(runtime, turn, shownText, id);
     turn.lastNarration = { id, text };
+    turn.steersUnreadAtText.clear();
     turn.publishedText += text;
     turn.text = "";
   }
