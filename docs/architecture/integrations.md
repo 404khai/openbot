@@ -1546,6 +1546,8 @@ data channel is necessary. The model is the same as for the member's Chrome (abo
   when the setting changes, and every 30 s. `ClientComputerHub` (`src/main/client-computer-hub.ts`) keeps
   it per member and logical session, with these end rules: `sharing: false`, the
   last event connection of the session closes and does not come back in 10 s, or 75 s with no presence.
+  A presence post can list a computer whose event connection is down. A command for it then waits up to
+  10 s for the connection and runs when it comes back; else it fails and the session ends.
   A member can share more than one computer. The hub lists them newest first, one per computer id, and
   sends each command to the session of the computer that the tool chose.
 - **Commands.** The hub sends each command as the `client-computer-command` event to the event
