@@ -509,6 +509,8 @@ export const messages = {
     "Gemini menolak permintaan ini tanpa memberikan alasan. OpenBot memulai sesi Gemini baru dengan riwayat obrolan. Coba lagi. Jika kesalahan berlanjut, pilih model lain.",
   "error.provider.antigravityHistoryUnreadable":
     "Gemini gagal membaca riwayat tersimpan obrolan ini. OpenBot memulai sesi Gemini baru dengan riwayat obrolan. Kirim ulang pesan Anda.",
+  "error.provider.antigravityStoppedInNewSession":
+    "Gemini berhenti sebelum menjawab, juga dalam sesi Gemini baru. Program yang dimulai Gemini di komputer yang menjalankan agen ini dapat menjadi penyebabnya. Pilih model atau penyedia lain, lalu kirim ulang pesan Anda.",
   "error.provider.acpTurnStuck":
     "{provider} belum mengakhiri giliran sebelumnya sehingga tidak menerima pesan ini. OpenBot memulai sesi {provider} baru dengan riwayat obrolan. Kirim ulang pesan Anda.",
   "error.provider.antigravityLicenseRefused":

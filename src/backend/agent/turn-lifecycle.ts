@@ -278,6 +278,7 @@ import {
   isTimedWait,
   isToolItem,
   isToolLoading,
+  isUnencodableAntigravityText,
   openBotTool,
   refusedRequestFailure,
   refusedSessionFailure,
@@ -6074,6 +6075,15 @@ export class TurnLifecycle {
         (deliveries.every(({ delivery }) => !this.#refusedRetries.has(delivery.id)) ||
           this.#mayRetryAlone(deliveries)) &&
         !(refusedPicture && failedTurnImages(deliveries).length > 0);
+      const unencodableInNewSession =
+        refused &&
+        !running.produced &&
+        deliveries.length > 0 &&
+        deliveries.every(({ delivery }) => this.#refusedRetries.has(delivery.id)) &&
+        isUnencodableAntigravityText(running.client.provider, reportedError ?? "");
+      const keepsNewSession =
+        unencodableInNewSession &&
+        deliveries.every(({ delivery }) => this.#refusedRetries.get(delivery.id) === "together");
       if (runsAgainAfterRefusal && !(compactionRefused ? running.wroteOutput : running.produced)) {
         if ((contextFull || compactionRefused) && !taskTurn)
           this.#hooks.emitError(
@@ -6532,11 +6542,13 @@ export class TurnLifecycle {
         this.#failedTurns.delete(agentId);
         this.#limitFailures.delete(agentId);
       }
-      const failure =
-        refusedFailure ??
-        safetyFailure ??
-        (shownError !== undefined && shownError.message === reportedError ? shownError.shown : reportedError);
-      if (refused) yield* this.#hooks.dropRefusedSession(agentId, threadId, undefined, refusedFiles);
+      const failure = unencodableInNewSession
+        ? sourceText("error.provider.antigravityStoppedInNewSession")
+        : (refusedFailure ??
+          safetyFailure ??
+          (shownError !== undefined && shownError.message === reportedError ? shownError.shown : reportedError));
+      if (refused && !keepsNewSession)
+        yield* this.#hooks.dropRefusedSession(agentId, threadId, undefined, refusedFiles);
       if (refused || safetyFailure !== null) {
         const refusedContext =
           refused && failureCause === "context_too_long"
