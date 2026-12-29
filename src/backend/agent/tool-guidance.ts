@@ -147,7 +147,7 @@ function openbotGuidance(namespace: string, tool: string): string {
       return "list_media_models for named models/options/prices. Spends credits—no unasked variants. Local paths in images to edit; no retry if declined.";
     case "dashboard":
     case "dashboard_page":
-      return "dashboard=recurring metrics, dashboard_page=reports; list first, update matches (openbot-charts). Link chats via list_agents chatLink.";
+      return "dashboard=recurring metrics, dashboard_page=reports; list first, update matches (openbot-charts). Link chats via list_agents chatLink. A message with a card ID is a button click: act, then update the card.";
     case "set_backdrop":
       return "Preview via html_preview first; include matching bubbles unless page-only.";
     case PROACTIVITY_TOOL:
