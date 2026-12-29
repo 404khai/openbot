@@ -1084,6 +1084,11 @@ follows the report setting of that run (#43179). Only the report uses this link:
 does not get the task of the routine again, and cannot end quietly as part of the run. The card holds the automatic continuation of its own thread, not of the other
 chats of the agent. A provider that can wait keeps the question in its call, so the run waits for the answer. Secret
 questions, app forms, and location, health, API key and Vault cards still close when the provider stops the call.
+The browser card of a routine run also waits for the next run (#38385). It ends its call after 10 minutes, as in
+the main chat, but has no one-hour limit: a nightly run can ask while the user sleeps. The rules above apply to it,
+with these differences: every provider ends the call, it does not hold an automatic update restart, and it closes with
+its browser tab. When a different chat of the agent calls `request_takeover` on the same tab, the card of that chat
+replaces it. The browser card of a workflow step or of a channel routine still expires after 10 minutes.
 A delayed answer follows the report setting and destination of its original run. This also applies
 when the agent makes a second request after it receives a reply.
 On restart, the host checks for unfinished work before it archives an unopened thread. If the
