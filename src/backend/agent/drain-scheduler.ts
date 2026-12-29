@@ -71,6 +71,7 @@ import {
   CURRENT_MESSAGE_SEPARATOR,
   combinedPromptInput,
   deliveryPromptInput,
+  informationalTaskTurn,
   joinCompactCommand,
   type OpenThreadNote,
   prependPromptText,
@@ -84,6 +85,7 @@ import {
 } from "./delivery-content";
 import { localTimeBlock, restartWakeText, type StopNote } from "./developer-instructions";
 import type { DuplicationGate } from "./duplication-gate";
+import type { FailureContext } from "./failure-signal";
 import { handoffHasHistory, unsentHandoff } from "./handoff-history";
 import type { LiveVoiceRelayed } from "./live-voice";
 import type { MailboxSync } from "./mailbox-sync";
@@ -172,7 +174,7 @@ export interface TurnInputHooks {
 
 export interface DrainHooks extends TurnInputHooks {
   apiReference: typeof automaticApiReference;
-  emitError(code: string, error: unknown, agentId?: string): void;
+  emitError(code: string, error: unknown, agentId?: string, context?: FailureContext): void;
   isStopping(): boolean;
   isDeleting(agentId: string): boolean;
   servesModel(model: string, provider: AgentProvider, configRevision: number | null): boolean;
@@ -236,6 +238,7 @@ export interface TaskLanes {
   oneTurnAtATime(agentId: string): boolean;
   isRoutineThread(taskId: string): boolean;
   taskReport(taskId: string, messageId: string): TaskReportState | null;
+  followUpFailure(taskId: string, delivery: QueueDelivery, reason: string): string | null;
   openThreads(agentId: string): OpenThreadNote[];
   shownReports(agentId: string, messages: readonly ConversationMessage[], batchIds: ReadonlySet<string>): ShownReport[];
   reportsNoted(reports: readonly ShownReport[]): void;
@@ -1964,6 +1967,7 @@ export class DrainScheduler {
             if (!grant || !current || !permitsMcpTasks(grant, current) || !permitsMcpTasks(grant, agent))
               return yield* new DeliveryStartFailed({ cause: new Error(sourceText("error.backend.threadNotFound")) });
           }
+          const taskUpdate = informationalTaskTurn(batch);
           const resendsPersonMessage = delivery.sender.kind === "user" && context.restartedTurnId !== undefined;
           const hasRunClock = batch.some(
             (item) => item.delivery.sender.kind === "routine" && !this.#routines.continuesWait(item.delivery.id),
@@ -1999,12 +2003,18 @@ export class DrainScheduler {
             client.provider !== "codex"
               ? { clientTurnId: randomUUID() }
               : {}),
+            ...(taskUpdate ? { taskUpdate: true } : {}),
             answerOptional:
               (continuationMayEndEmpty && client.provider === "acp") ||
               batch.every(
-                ({ delivery: item }) =>
+                ({ delivery: item, informationalTaskUpdate, senderTaskId, workflowRunReport }) =>
                   item.sender.kind === "agent" &&
                   item.expectsReply === false &&
+                  (taskId === null ||
+                    item.sender.agentId !== item.recipientAgentId ||
+                    informationalTaskUpdate === true ||
+                    senderTaskId !== undefined ||
+                    workflowRunReport !== undefined) &&
                   (!item.replyToMessageId || this.#mailbox.followsUpOwnAnswer(item)),
               ),
             wakeAfterCommands: inOwnChat(providerThreadId),
@@ -2545,7 +2555,9 @@ export class DrainScheduler {
           const plainReason = startReason ?? this.#plainStartFailure(delivery.recipientAgentId, detail);
           const shownReason = providerStartFailed && delivery.sender.kind === "routine" ? plainReason : reason;
           this.#routines.noteFailureCause(delivery.id, classifyFailure(error));
-          yield* this.#mailbox.markTerminal(delivery.id, "failed", shownReason).pipe(toDeliveryStartFailed);
+          const followUp = taskId ? this.#tasks.followUpFailure(taskId, delivery, startReason ?? reason) : null;
+          const notice = followUp ? this.#hooks.redactMcp(followUp) : shownReason;
+          yield* this.#mailbox.markTerminal(delivery.id, "failed", notice).pipe(toDeliveryStartFailed);
           for (const { delivery: companion } of batch) {
             if (companion.id !== delivery.id)
               yield* this.#mailbox.restoreQueued(companion.id).pipe(toDeliveryStartFailed);
@@ -2577,8 +2589,13 @@ export class DrainScheduler {
           else if (!reported && !reminder)
             this.#hooks.emitError(
               "delivery_start_failed",
-              threadInUse || managedPolicyRefused || historyLocked || stoppedReason || sessionError ? reason : error,
+              followUp
+                ? notice
+                : threadInUse || managedPolicyRefused || historyLocked || stoppedReason || sessionError
+                  ? reason
+                  : error,
               delivery.recipientAgentId,
+              followUp ? { causeCode: classifyFailure(error) } : undefined,
             );
           this.scheduleDrain(delivery.recipientAgentId);
           if (delivery.sender.kind === "agent") this.scheduleDrain(delivery.sender.agentId);
