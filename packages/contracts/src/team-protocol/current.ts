@@ -334,6 +334,7 @@ import { ANDROID_PUSH_NOTIFICATIONS_CAPABILITY } from "./push-notifications-andr
 import { PUSH_NOTIFICATIONS_CAPABILITY } from "./push-notifications-v1";
 import { TEAM_QUEUE_EDIT_CAPABILITY } from "./queue-edit-v1";
 import { QUEUE_HOLD_CAPABILITY, QUEUE_HOLD_SIGN_IN_CAPABILITY, QUEUE_HOLD_WORK_CAPABILITY } from "./queue-hold-v1";
+import { QUEUE_REQUEST_OUTCOME_CAPABILITY } from "./queue-request-outcome-v1";
 import { QUEUE_WELCOME_CAPABILITY } from "./queue-welcome-v1";
 import { QUIET_TURN_CAPABILITY } from "./quiet-turn-v1";
 import { TEAM_REASONING_EFFORTS_CAPABILITY } from "./reasoning-efforts-v1";
@@ -1390,6 +1391,7 @@ const TEAM_CAPABILITY_REGISTRY = [
   [WHATSAPP_NOTICE_LANGUAGE_CAPABILITY, V10],
   [QUEUE_HOLD_WORK_CAPABILITY, V10],
   [AGENT_CHANNEL_TURNS_CAPABILITY, V10],
+  [QUEUE_REQUEST_OUTCOME_CAPABILITY, V10],
 ] as const satisfies readonly (readonly [string, TeamCapabilityPlacement])[];
 
 export const TEAM_CURRENT_CAPABILITIES = TEAM_CAPABILITY_REGISTRY.map(([capability]) => capability);
@@ -1412,6 +1414,7 @@ export const TEAM_CLIENT_ONLY_CAPABILITIES: ReadonlySet<string> = new Set<string
   EMAIL_SEND_REFUSALS_CAPABILITY,
   QUEUE_HOLD_WORK_CAPABILITY,
   AGENT_CHANNEL_TURNS_CAPABILITY,
+  QUEUE_REQUEST_OUTCOME_CAPABILITY,
 ]);
 export const TEAM_HOST_ONLY_CAPABILITIES: ReadonlySet<string> = new Set<string>([
   OUTLOOK_MCP_CAPABILITY,
@@ -1424,6 +1427,7 @@ export const TEAM_HOST_ONLY_CAPABILITIES: ReadonlySet<string> = new Set<string>(
   WHATSAPP_NOTICE_LANGUAGE_CAPABILITY,
   ROUTINES_ONCE_TIMEZONE_CAPABILITY,
   WORKFLOWS_MEDIA_CLIPS_CAPABILITY,
+  SIDE_QUESTION_THREADS_CAPABILITY,
 ]);
 export const TEAM_HOST_CAPABILITIES: readonly TeamCurrentCapability[] = TEAM_CURRENT_CAPABILITIES.filter(
   (capability) => !TEAM_CLIENT_ONLY_CAPABILITIES.has(capability),
