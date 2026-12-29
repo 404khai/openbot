@@ -58,6 +58,7 @@ import {
   currentModelFromSessionSetup,
   listedEffort,
   modelsFromSessionSetup,
+  plainChatRefusal,
   sessionListsModel,
 } from "./acp-configuration";
 import { AcpConnection, type AcpConnectionOptions, type AcpFailureContext } from "./acp-connection";
@@ -2895,7 +2896,7 @@ export class AcpAgentClient extends EventEmitter<ClientEvents> {
   #plainRefusal(failure: ProviderClientOperationError, agentId: string | null): ProviderClientOperationError {
     const { cause } = failure;
     if (!this.#flavor.retriesRefusedRequestsTyped || !(cause instanceof RequestError) || cause.code !== -32602)
-      return failure;
+      return plainChatRefusal(failure, this.provider, this.#label);
     logger.warn("A custom ACP agent refused a new session.", {
       provider: this.provider,
       reason: redactMcpValues(
