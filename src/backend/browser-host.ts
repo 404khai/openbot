@@ -128,6 +128,7 @@ import {
 } from "./browser-navigation";
 import { BrowserPageRequests } from "./browser-page-requests";
 import {
+  appLinkScheme,
   browserLoadOptions,
   browserRequestHeaders,
   browserSignInCookieFitsSite,
@@ -1893,6 +1894,7 @@ export class BrowserHost {
     tabId: string,
     direction: BrowserNavigationDirection,
   ): Effect.fn.Return<void, BrowserOperationError> {
+    this.#allowNextAppLinkNote(tabId);
     yield* this.#leaveSilentPage(tabId, direction);
     yield* this.#enqueue(tabId, (tab, keepQueueBlocked) =>
       Effect.gen({ self: this }, function* () {
@@ -1922,6 +1924,7 @@ export class BrowserHost {
     end: NavigationEnd = "load",
   ): Effect.fn.Return<void, BrowserOperationError> {
     const normalizedUrl = yield* browserSync(() => normalizeBrowserUrl(url));
+    this.#allowNextAppLinkNote(tabId);
     yield* this.#leaveSilentPage(tabId);
     yield* this.#enqueue(
       tabId,
@@ -1969,6 +1972,7 @@ export class BrowserHost {
     const tab = this.#tabs.get(tabId);
     const protection = tab?.secret;
     if (tab && protection?.submitted) return yield* this.#reloadProtected(tab, protection);
+    this.#allowNextAppLinkNote(tabId);
     yield* this.#leaveSilentPage(tabId);
     yield* this.#reloadPage(tabId);
   }).bind(this);
@@ -2934,6 +2938,26 @@ export class BrowserHost {
     return true;
   }
 
+  #noteAppLink(tab: BrowserHostTab, url: string): boolean {
+    const scheme = appLinkScheme(url);
+    if (!scheme || tab.secret || tab.keptSecrets || !this.#personAtTab(tab)) return false;
+    const schemes = tab.appLink?.schemes ?? new Set<string>();
+    if (tab.appLinkNotedSinceAction || schemes.has(scheme)) return true;
+    tab.appLinkNotedSinceAction = true;
+    tab.appLink = { id: randomUUID(), schemes: new Set([...schemes, scheme]) };
+    this.#emitChanged();
+    return true;
+  }
+
+  #allowNextAppLinkNote(tabId: string): void {
+    const tab = this.#tabs.get(tabId);
+    if (tab) tab.appLinkNotedSinceAction = false;
+  }
+
+  #personAtTab(tab: BrowserHostTab): boolean {
+    return this.#tabWatched(tab) || this.#takeoverTabIds.has(tab.id) || this.#userControlTabIds.has(tab.id);
+  }
+
   #requireNoFilledCard(tab: BrowserHostTab, action: string): void {
     if (tab.filledCard)
       throw new Error(`${action} is unavailable while the page shows a filled card. Use snapshots until it navigates.`);
@@ -3666,6 +3690,7 @@ export class BrowserHost {
       tab.engine.invalidateReferences();
       this.#noteTakeoverInput(tab);
     }
+    if (input.type === "key" && input.action === "down") this.#allowNextAppLinkNote(tabId);
     if (personSeesDialogs && (input.type === "pointer" || input.type === "key") && input.action === "down")
       tab.engine.notePersonViewInput();
     if (input.type === "pointer" && input.action === "down") {
@@ -5225,6 +5250,10 @@ export class BrowserHost {
         this.#askLocation(webContents, callback);
         return;
       }
+      if (permission === "openExternal" && "externalURL" in details && details.externalURL) {
+        const tab = [...this.#tabs.values()].find((candidate) => candidate.contents === webContents);
+        if (tab) this.#noteAppLink(tab, details.externalURL);
+      }
       callback(
         isAllowedBrowserPermission(permission) || this.#recorder.allowsTabCapture(webContents, permission, details),
       );
@@ -5479,7 +5508,10 @@ export class BrowserHost {
         });
     });
     contents.on("before-input-event", (event, input) => {
-      if (input.type === "keyDown") this.#noteTakeoverInput(tab);
+      if (input.type === "keyDown") {
+        this.#noteTakeoverInput(tab);
+        this.#allowNextAppLinkNote(tab.id);
+      }
       if (this.#window && this.#mountedViews.get(tab.view) === this.#window && this.#quitShortcut(input)) {
         event.preventDefault();
         return;
@@ -5657,6 +5689,7 @@ export class BrowserHost {
         void runCauseEffect(tab.engine.setLocation(null)).catch(() => {});
       tab.documents += 1;
       delete tab.pageStopped;
+      tab.appLink = undefined;
       this.#releaseScriptedDocument(tab);
       if (tab.secretDocument) {
         tab.secretDocument = false;
@@ -5696,17 +5729,22 @@ export class BrowserHost {
       if (isMainFrame) this.#schedulePersist();
     });
     contents.on("will-navigate", (event, url) => {
-      if (!isAllowedMainUrl(url)) event.preventDefault();
+      if (isAllowedMainUrl(url)) return;
+      event.preventDefault();
+      this.#noteAppLink(tab, url);
     });
     contents.on("will-frame-navigate", (event) => {
       this.#blockKeptSecretNavigation(tab, event);
     });
     contents.on("will-redirect", (event) => {
       if (this.#blockKeptSecretNavigation(tab, event) || !event.isMainFrame) return;
-      if (!isAllowedMainUrl(event.url)) event.preventDefault();
+      if (isAllowedMainUrl(event.url)) return;
+      event.preventDefault();
+      this.#noteAppLink(tab, event.url);
     });
     contents.setWindowOpenHandler(({ url, referrer, postBody, disposition }) => {
       if (this.#destroying || this.#tabs.get(tab.id) !== tab) return { action: "deny" };
+      if (this.#noteAppLink(tab, url)) return { action: "deny" };
       const unsupported = !["foreground-tab", "background-tab", "new-window"].includes(disposition);
       const failure =
         tab.secret || keptSecretIn(tab, url)
@@ -6566,6 +6604,7 @@ export class BrowserHost {
     onOperationStarted?: (completion: Fiber.Fiber<void, BrowserOperationError>) => void,
   ): Effect.fn.Return<A | ClosedTabResult | DialogTabResult, BrowserOperationError> {
     const tab = yield* this.#requireTab(tabId);
+    this.#allowNextAppLinkNote(tabId);
     return yield* runTabAction(tab, action, target, operation, readResult, timeoutMs, onOperationStarted);
   });
 
@@ -6655,6 +6694,7 @@ export class BrowserHost {
     contents.on("before-mouse-event", (_event, input) => {
       if (input.type !== "mouseDown") return;
       this.#noteTakeoverInput(tab);
+      this.#allowNextAppLinkNote(tab.id);
       if (!records()) {
         if (!tab.engine.takeSentMousePress()) this.#notePersonPress(tab);
         return;

@@ -1781,6 +1781,19 @@ connection is not secure. For a Basic or Digest prompt on any other plain HTTP p
 no prompt, and a snapshot gives the agent a `blocked` `http-sign-in` challenge that tells it to send
 the user to their own browser.
 
+`browser-app-links` (protocol 10) tells the person that a page tried to open another app, such as
+`globalprotectcallback:`, `zoommtg:` or `mailto:` (#30373). The browser opens no app: the navigation and
+permission policy did not change, and before this the click showed nothing. The host notes the try
+(`#noteAppLink` in `src/backend/browser-host.ts`) for a link, a redirect, a popup and a frame, only while
+a person watches or controls the tab, and once for each scheme until the page changes. After a note, the
+page gets no other note until a person or the agent presses in it, reloads it or navigates it, so a script or a page
+that reloads itself cannot fill the screen with messages (on mobile, each note is a sheet). A tab with
+secure input gets no note. An app link can hold a sign-in token, so neither the link nor its scheme
+leaves the host: `POST /v1/browser/app-links` (empty body) answers with `{ tabs: [{ tabId, id }] }`, and
+each change sends `browser-app-links-changed` with the same list, filtered like the page state. The
+desktop and the web client show a message above the page, and mobile shows a sheet with Close. A peer
+without the capability shows nothing, as before.
+
 `browser-vault-skip-v1` (protocol 9 only) adds `vaultSkip` beside the frozen takeover projection, in
 the `browser-takeover-requested` event and in `pendingBrowserTakeovers`. The host sets it on a password
 or code card when the host did not fill a saved login (#7262): `agent-script` or `field-kind` when

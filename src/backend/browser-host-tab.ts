@@ -114,6 +114,8 @@ export interface BrowserHostTab {
     | { origin: string; submitted: boolean; replaced: boolean; running: boolean; pageAlerts: string[] }
     | undefined;
   httpSignIn?: BrowserHttpSignInPrompt | undefined;
+  appLink?: { id: string; schemes: ReadonlySet<string> } | undefined;
+  appLinkNotedSinceAction?: boolean;
   insecureHttpSignIn?: true | undefined;
   mainFrameRequestUrl?: string | undefined;
   httpSignInAnswer?: (BrowserHttpSignInRealm & { username: string; password: string }) | undefined;
@@ -184,6 +186,7 @@ export function toPublicTab(tab: BrowserHostTab): BrowserTab {
     ...(tab.httpSignIn && !tab.secret
       ? { httpSignIn: { origin: tab.httpSignIn.origin, ...(tab.httpSignIn.refused ? { refused: true as const } : {}) } }
       : {}),
+    ...(tab.appLink && !tab.secret ? { appLink: { id: tab.appLink.id } } : {}),
     ...elementNotesField(tab),
   };
 }

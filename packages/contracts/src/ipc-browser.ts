@@ -21,6 +21,7 @@ export interface BrowserTab {
   canGoBack?: boolean;
   canGoForward?: boolean;
   httpSignIn?: BrowserHttpSignIn;
+  appLink?: { id: string };
   elementNotes?: BrowserElementNotes;
 }
 
@@ -54,6 +55,12 @@ export function browserHttpSignInPrompts(
   return tabs.flatMap((tab) =>
     tab.httpSignIn ? [{ tabId: tab.id, origin: tab.httpSignIn.origin, refused: tab.httpSignIn.refused === true }] : [],
   );
+}
+
+export function browserAppLinks(
+  tabs: readonly { id: string; appLink?: { id: string } | undefined }[],
+): { tabId: string; id: string }[] {
+  return tabs.flatMap((tab) => (tab.appLink ? [{ tabId: tab.id, id: tab.appLink.id }] : []));
 }
 
 export type BrowserHttpSignInInput = { tabId: string } & (

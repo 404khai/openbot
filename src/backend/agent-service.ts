@@ -190,6 +190,7 @@ import {
   agentOpenBotMemoryActive,
   agentTaskLimit,
   type BusyMessageMode,
+  browserAppLinks,
   browserElementNotes,
   browserHttpSignInPrompts,
   CHANNEL_WAIT_SERVICE_NAME_LIMIT,
@@ -2342,6 +2343,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     let browserPageStates = "";
     let browserPermissions = "[]";
     let browserHttpSignIns = "";
+    let browserAppLinkTabs = "[]";
     let browserElementNoteTabs = "[]";
     this.#browser.onChanged((tabs, activeTabId) => {
       this.#attention.cancelTakeoversForMissingTabs(tabs);
@@ -2368,6 +2370,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       if (httpSignInKey !== browserHttpSignIns) {
         browserHttpSignIns = httpSignInKey;
         this.#emit({ type: "browser-http-sign-in-changed", tabs: httpSignIns });
+      }
+      const appLinkTabs = browserAppLinks(tabs);
+      const appLinksKey = JSON.stringify(appLinkTabs);
+      if (appLinksKey !== browserAppLinkTabs) {
+        browserAppLinkTabs = appLinksKey;
+        this.#emit({ type: "browser-app-links-changed", tabs: appLinkTabs });
       }
       const elementNoteTabs = browserElementNotes(tabs);
       const elementNotesKey = JSON.stringify(elementNoteTabs);
