@@ -2157,7 +2157,13 @@ list can leave out an archived source, so the divider takes its title from the l
 the web read `branches` after the task list and add the links, and read the list again when an event names a task
 that they do not know. A server without the capability does not show "Branch from here", and a joined desktop
 refuses a branch with `error.backend.branchRemoteUnsupported`. The phone does not branch. A thread read has the
-newest 100 messages of the thread. The optional `agent-thread-pages-v1` capability
+newest 100 messages of the thread. When they do not fit in `WEBRTC_FRAME_BODY_BUDGET`, the host leaves out the
+oldest ones, and cuts the text of the newest message when that message alone does not fit, as the main chat does
+(`threadSnapshotWithin` in `src/main/team-api/request-helpers.ts`). A live `agent-task-conversation` event larger
+than `JSON_LIMIT` gets the same fit with `THREAD_EVENT_BODY_BUDGET`; a smaller event does not change. With
+`agent-task-conversation-changes-v1`, the next change starts from the shorter thread, so it stays small, and it
+brings the older messages back when they fit in one event. The optional
+`agent-thread-pages-v1` capability
 (`packages/contracts/src/team-protocol/agent-thread-pages-v1.ts`, host route `routeAgentThreadPages` in
 `src/main/team-api/route-agent-threads.ts`) adds `POST /v1/agent-threads/read-older` with
 `{agentId, taskId, beforeMessageId, limit}`. It answers `{conversation, hasOlder}`: the messages from before that message, oldest first, in the
