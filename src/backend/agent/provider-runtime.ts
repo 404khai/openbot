@@ -700,6 +700,8 @@ export class ProviderRuntime implements ProviderPort {
   #disposals = 0;
   readonly #modelCatalog: ModelCatalog;
   readonly #off: Set<AgentProvider>;
+  readonly #lateStarts = new Set<AgentProvider>();
+  readonly #startWaitEnds = new Map<AgentProvider, Deferred.Deferred<void>>();
   readonly #openStarts = new Set<ReadonlySet<AgentProvider>>();
   readonly #saveProviderUse: (provider: AgentProvider, on: boolean) => Effect.Effect<void, ProviderOperationFailed>;
   readonly #idleRelease: ProviderIdleRelease | null;
@@ -1045,6 +1047,7 @@ export class ProviderRuntime implements ProviderPort {
           cause: new Error(sourceText("error.provider.inUse", { provider: agentProviderName(provider) })),
         });
       yield* this.#endAgentStart(provider);
+      yield* this.#endStartWait(provider);
       if (
         this.#providerRefresh ||
         this.#providerStarts.has(provider) ||
@@ -1089,7 +1092,7 @@ export class ProviderRuntime implements ProviderPort {
       const remaining = [...this.#clients.keys(), ...this.#released];
       const primary = remaining.includes(this.#preferredProvider) ? this.#preferredProvider : remaining[0];
       this.#setStatus({
-        phase: primary ? "ready" : this.#openStarts.size > 0 ? "starting" : "blocked",
+        phase: primary ? "ready" : this.#startsOpen() ? "starting" : "blocked",
         cliVersion: primary ? (this.#status.providers?.find((row) => row.id === primary)?.version ?? null) : null,
         auth: primary
           ? requireProviderDriver(primary).authState(this.#accounts.get(primary) ?? null)
@@ -2113,6 +2116,32 @@ export class ProviderRuntime implements ProviderPort {
     );
   }
 
+  cleanOpenCodeToolLists(): void {
+    const { openCodeHost, agentEnvironment } = this.#credentials;
+    if (!this.#off.has("opencode")) openCodeHost?.toolLists.startOnce({ ...process.env, ...agentEnvironment?.() });
+  }
+
+  #startWait(provider: AgentProvider): Effect.Effect<void> | null {
+    if (provider !== "opencode" || this.#clients.has(provider)) return null;
+    this.cleanOpenCodeToolLists();
+    return this.#credentials.openCodeHost?.toolLists.ended() ?? null;
+  }
+
+  #startsOpen(): boolean {
+    return this.#openStarts.size > 0 || this.#lateStarts.size > 0;
+  }
+
+  startsLate(provider: AgentProvider): boolean {
+    return this.#lateStarts.has(provider) || this.#startWait(provider) !== null;
+  }
+
+  awaitLateStarts(only?: AgentProvider): Effect.Effect<void> {
+    const starts = [...this.#lateStarts]
+      .filter((provider) => only === undefined || provider === only)
+      .flatMap((provider) => this.#providerStarts.get(provider) ?? []);
+    return Effect.forEach(starts, (start) => Deferred.await(start).pipe(Effect.ignore), { discard: true });
+  }
+
   readonly start = Effect.fn("ProviderRuntime.start")(function* (this: ProviderRuntime) {
     if (this.#scope.state._tag === "Closed") this.#scope = Scope.makeUnsafe();
     this.#idleCheck ??= setInterval(
@@ -2130,7 +2159,13 @@ export class ProviderRuntime implements ProviderPort {
     this.#fixedListsReadAt = Date.now();
     this.#watchSignInFiles();
     const providers = BUILT_IN_PROVIDER_DRIVERS.map((driver) => driver.id);
-    const canStart = providers.filter((provider) => !this.#off.has(provider) && !this.#startStopped(provider));
+    const startable = providers.filter((provider) => !this.#off.has(provider) && !this.#startStopped(provider));
+    if (startable.includes("opencode") && this.#startWait("opencode"))
+      yield* this.#startProvider("opencode", {}).pipe(
+        Effect.ignore,
+        Effect.forkIn(this.#scope, { startImmediately: true }),
+      );
+    const canStart = startable.filter((provider) => !this.#lateStarts.has(provider));
     const first = canStart.includes(this.#preferredProvider) ? this.#preferredProvider : canStart[0];
     const startsPi = (provider: AgentProvider) => (requireProviderDriver(provider).cliProvider ?? provider) === "pi";
     const others = providers
@@ -2187,7 +2222,7 @@ export class ProviderRuntime implements ProviderPort {
   }).bind(this);
 
   #endLaunchPhase(): void {
-    const startRuns = this.#clients.size > 0 || this.#released.size > 0 || this.#openStarts.size > 0;
+    const startRuns = this.#clients.size > 0 || this.#released.size > 0 || this.#startsOpen();
     if (this.#status.phase !== "starting" || startRuns || this.#hooks.isStopping()) return;
     this.#setStatus({ phase: "blocked", message: null });
   }
@@ -2766,6 +2801,16 @@ export class ProviderRuntime implements ProviderPort {
     yield* this.#startEnded(provider);
   });
 
+  readonly #endStartWait = Effect.fn("ProviderRuntime.endStartWait")(function* (
+    this: ProviderRuntime,
+    provider: AgentProvider,
+  ) {
+    const end = this.#startWaitEnds.get(provider);
+    if (!end) return;
+    yield* Deferred.succeed(end, undefined);
+    yield* this.#startEnded(provider);
+  });
+
   readonly #startEnded = Effect.fn("ProviderRuntime.startEnded")(function* (
     this: ProviderRuntime,
     provider: AgentProvider,
@@ -2861,7 +2906,25 @@ export class ProviderRuntime implements ProviderPort {
     this.#providerStarts.set(provider, completion);
     if (options.background) this.#backgroundStarts.add(provider);
     else recordRestartActivity();
-    const exit = yield* Effect.exit(this.#connect(phase, [provider], options));
+    const wait = this.#startWait(provider);
+    if (wait) {
+      this.#lateStarts.add(provider);
+      const checking = { state: "checking", version: null, message: null } as const;
+      const providers = updateProviderStatus(this.#status.providers, provider, checking);
+      this.#setStatus(this.#clients.size > 0 ? { providers } : { phase, providers });
+    }
+    const afterStarts = Effect.sync(() => this.#lateStarts.delete(provider));
+    const connect = Effect.suspend(() =>
+      wait && this.#hooks.isStopping()
+        ? Effect.interrupt
+        : this.#connect(phase, [provider], wait ? { ...options, afterStarts } : options),
+    );
+    const end = Deferred.makeUnsafe<void>();
+    if (wait) this.#startWaitEnds.set(provider, end);
+    const waited = wait ? Effect.interruptible(Effect.raceFirst(wait, Deferred.await(end))) : Effect.void;
+    const exit = yield* Effect.exit(Effect.andThen(waited, connect));
+    this.#startWaitEnds.delete(provider);
+    this.#lateStarts.delete(provider);
     this.#backgroundStarts.delete(provider);
     yield* Deferred.done(completion, exit);
     if (this.#providerStarts.get(provider) === completion) this.#providerStarts.delete(provider);
@@ -2890,6 +2953,7 @@ export class ProviderRuntime implements ProviderPort {
     yield* this.#endAgentStart(provider);
     this.#forgetStartFailures(provider);
     const start = this.#providerStarts.get(provider);
+    yield* this.#endStartWait(provider);
     if (start) yield* Deferred.await(start);
     if (start && this.#clients.has(provider) && this.#accounts.has(provider)) return this.status();
     let waited = false;
@@ -3483,6 +3547,7 @@ export class ProviderRuntime implements ProviderPort {
       throw new Error(sourceText("error.provider.noCodeSignIn", { provider: agentProviderName(provider) }));
     }
     yield* this.#endAgentStart(provider);
+    yield* this.#endStartWait(provider);
     const start = this.#providerStarts.get(provider);
     if (start) yield* Deferred.await(start);
     return yield* this.#runProviderConnectionCommand(provider, () =>
@@ -3810,6 +3875,7 @@ export class ProviderRuntime implements ProviderPort {
     change: () => Effect.Effect<void, ProviderOperationFailed>,
   ) {
     yield* this.#endAgentStart(provider);
+    yield* this.#endStartWait(provider);
     const start = this.#providerStarts.get(provider);
     if (start) yield* Deferred.await(start);
     if (this.#hooks.isProviderBusy(provider)) {
@@ -4952,7 +5018,7 @@ export class ProviderRuntime implements ProviderPort {
     });
 
     const providers = BUILT_IN_PROVIDER_DRIVERS.map((driver) => driver.id).filter((provider) => {
-      if (this.#off.has(provider)) return false;
+      if (this.#off.has(provider) || this.#lateStarts.has(provider)) return false;
       if (!automatic) return true;
       if (provider === "copilot" && this.signInRequired(provider)) return false;
       return !this.#startPaused(provider);
@@ -5753,7 +5819,7 @@ export class ProviderRuntime implements ProviderPort {
       preferInstalled?: boolean;
       concurrency?: number;
       othersFollow?: boolean;
-      afterStarts?: Effect.Effect<void>;
+      afterStarts?: Effect.Effect<unknown>;
       skipReadyHook?: boolean;
       wake?: boolean;
       quietWindowsBlock?: boolean;
@@ -6059,7 +6125,7 @@ export class ProviderRuntime implements ProviderPort {
       this.#setStatus({ providers: finalProviderStatuses });
       return;
     }
-    if (this.#clients.size === 0 && (options.othersFollow || this.#openStarts.size > 0)) {
+    if (this.#clients.size === 0 && (options.othersFollow || this.#startsOpen())) {
       this.#setStatus({ providers: finalProviderStatuses });
       return;
     }

@@ -1499,6 +1499,39 @@ agent then works without that app until its next connection. `scripts/opencode-m
 drives the real OpenCode CLI; its side-by-side cases run only before 2.5.0, because the shared attempts of
 later versions do not wait in line.
 
+OpenCode saves the tool list of each MCP server in the `kv` table of `opencode.db` for 30 days, with a
+key made from the URL and the headers. Each OpenCode process reads all of these lists once while it
+holds the write lock, and the other processes lose a write after a wait of 5 s (`database is locked`,
+#28616, #34273). So `opencode-host.ts` keeps the addresses until OpenBot stops, also when it releases an
+idle OpenCode client: `AcpAgentClient` takes a bridge and the relay addresses (`mcp-relay-addresses.ts`)
+at its start and parks them at its stop. Two running clients never share them. The port stays open and
+refuses the token while no session of the directory is open. Nothing is saved on disk, so an OpenBot
+restart adds one list for each directory and server.
+
+A stdio server gets a new token when it did not list its tools, because OpenCode does not connect again to
+a server that failed with the same settings, and when its tools or instructions changed since the last
+session, because OpenCode shows the list that it knows. When the last session of a directory closes,
+the relay stops the server and puts the MCP session of OpenCode in the same standby as a new session of an
+equal server (`mcp-stdio-lists.ts`): the next tool call starts the server. When a session opens there again,
+the relay starts nothing while the remembered lists are valid. When they are not, or when the program, the
+settings or the environment of the server changed, the relay starts the server first and compares all pages
+of its lists. This check ends after 10 s, and the server then gets a new token. OpenCode 2.7.0 closes its MCP session with the chat, and each new OpenCode process connects
+again; OpenCode then gets the server that the relay started. A server that asks its client a question during
+this check, such as `roots/list`, starts one more time, because the relay cannot answer for OpenCode. A
+server that stops by itself also goes to standby, so OpenCode does not connect again: a new connection cuts
+off the other calls that run at the same time. A server whose tools change while a session of the directory
+is open keeps its address, as before.
+
+`opencode-tool-list-cleanup.ts` removes the lists that earlier versions left. This is the only write of
+OpenBot to `opencode.db`. It runs one time for each OpenBot start, in a worker thread, when OpenBot starts
+and the database has 200 lists or more. It deletes only `mcp/tools/` keys that OpenCode did not update for
+a day, 20 in one transaction, with a lock wait of 100 ms. It tries for 10 minutes while the database is
+busy. At launch, OpenCode starts when the cleanup ends, at most 3 minutes later, and no other provider
+waits for it. Connect, a code sign-in, a key change and turning OpenCode off end this wait. When OpenCode
+then does not start, OpenBot releases the threads that lost their work, as at a launch with no wait. It does nothing when the `kv` table has other columns. The lists are a cache: OpenCode saves
+a list again when it connects to the server. `scripts/opencode-mcp-address-reuse-e2e.ts` and
+`scripts/opencode-tool-list-cleanup-e2e.ts` (`OLD_LISTS=<count>`) check both parts with the real CLI.
+
 The relay does not cover the MCP servers in the user's own OpenCode config. OpenCode starts them one
 time for each directory, and keeps them until the directory has had no session activity for
 `experimental.location_idle_timeout` (60 minutes by default). OpenBot keeps one OpenCode process for
