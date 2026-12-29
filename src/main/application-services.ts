@@ -470,6 +470,7 @@ import { captureMacDisplay } from "./mac-display-capture";
 import type { MacHapticFeedback } from "./mac-haptic-feedback";
 import { macHotkeyHeldByAnotherApp } from "./mac-hotkey-probe";
 import { restartFromInstalledCopy } from "./mac-installed-copy";
+import { readMacNotches } from "./mac-notch-geometry";
 import { hidePanelFromWindowSwitchers } from "./mac-panel-activation";
 import { MAC_PERMISSION_URLS } from "./mac-permission-urls";
 import type { MacScreen } from "./mac-screen-wake";
@@ -1518,7 +1519,8 @@ export async function createApplicationServices({
           ? { defaultPreference: { ...DEFAULT_DYNAMIC_ISLAND_PREFERENCE, enabled: false } }
           : {}),
         createWindow: (bounds) => createDynamicIslandWindow(bounds, language.translate),
-        loadWindow: (window, display) => loadDynamicIslandRenderer(window, display, appVariant),
+        loadWindow: (window, display, notch) => loadDynamicIslandRenderer(window, display, appVariant, notch),
+        ...(process.platform === "darwin" ? { readNotches: readMacNotches } : {}),
         getDisplays: () => overlayScreen.getAllDisplays(),
         getPrimaryDisplay: () => overlayScreen.getPrimaryDisplay(),
         getCursorScreenPoint: () => overlayScreen.getCursorScreenPoint(),
