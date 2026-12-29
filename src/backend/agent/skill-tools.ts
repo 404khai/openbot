@@ -14,6 +14,7 @@ import { isDynamicRecord } from "@openbot/contracts/runtime-values";
 import { sourceText } from "@openbot/i18n/source";
 import { Effect, Result } from "effect";
 import { z } from "zod";
+import { capHeadTailText } from "../model-text-limit";
 import type { ToolApprovalDecision } from "./attention-registry";
 import { ToolOperationFailed, toolStep } from "./tool-operation";
 
@@ -166,6 +167,7 @@ function skillToolSummary(skill: MarketplaceSkillDetail) {
 }
 
 const LISTED_SKILL_FILES = 200;
+const SKILL_INSTRUCTIONS_MAX_CHARS = 32_000;
 
 function staleOwnFolderNotice(revision: number, source: string, { older, changed }: StaleOwnFolders): string | null {
   const folders = [...older, ...changed];
@@ -200,7 +202,7 @@ function skillToolDetail(skill: MarketplaceSkillDetail) {
     ...skillToolSummary(skill),
     files: skill.files.slice(0, LISTED_SKILL_FILES),
     ...(skill.files.length > LISTED_SKILL_FILES ? { moreFiles: skill.files.length - LISTED_SKILL_FILES } : {}),
-    instructions: skill.instructions,
+    instructions: capHeadTailText(skill.instructions, SKILL_INSTRUCTIONS_MAX_CHARS),
     ...(skill.examplePrompt ? { examplePrompt: skill.examplePrompt } : {}),
   };
 }
