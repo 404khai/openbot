@@ -365,6 +365,22 @@ function keepNewest(turns: Set<string>, turnId: string): void {
   if (oldest !== undefined) turns.delete(oldest);
 }
 const SESSION_FAILURE_LIMIT = 2;
+const UNEXPLAINED_CAUSES: ReadonlySet<CauseCode> = new Set([
+  "provider_internal_error",
+  "invalid_request",
+  "context_too_long",
+  "unknown",
+]);
+const GENERAL_OPENCODE_FAILURES: ReadonlySet<string> = new Set([
+  "error.provider.opencodeProviderFailed",
+  "error.provider.opencodeServiceFailure",
+]);
+
+function mayComeFromOpenCodeSession(cause: CauseCode | undefined, error: string | undefined): boolean {
+  if (cause === undefined || error === undefined) return false;
+  if (cause === "provider_unavailable") return true;
+  return UNEXPLAINED_CAUSES.has(cause) && matchingSourceKeys(error).every((key) => GENERAL_OPENCODE_FAILURES.has(key));
+}
 const HANDOFF_COMPACTION_LIMIT = 3;
 const HANDOFF_PROGRESS_TOOL_CALLS = 3;
 
@@ -902,6 +918,7 @@ interface RunningTurn {
   lastEventAt: number;
   ownFailureAt: number | null;
   credentialReplaced?: true;
+  serverLost?: true;
   unprompted: boolean;
   startedOn: UsageLimitKey | null;
   openRetry?: { startedAt: number; detail: string; wait: TurnRetryWait | null };
@@ -4744,6 +4761,7 @@ export class TurnLifecycle {
           const failedTurn = this.#runningTurns.get(errorTurnId);
           if (failedTurn && isRecord(params) && params.credentialReplaced === true)
             failedTurn.credentialReplaced = true;
+          if (failedTurn && isRecord(params) && params.serverLost === true) failedTurn.serverLost = true;
           if (
             isRecord(params) &&
             params.refusedRequest === true &&
@@ -5941,6 +5959,8 @@ export class TurnLifecycle {
             threadId,
             status,
             !limited &&
+              !running.serverLost &&
+              (running.client.provider !== "opencode" || mayComeFromOpenCodeSession(failureCause, reportedError)) &&
               failover?.context.causeCode !== "usage_limit" &&
               compactionFailure === undefined &&
               !transientRoutine,
@@ -7389,7 +7409,7 @@ export class TurnLifecycle {
     count: boolean,
     needsFreshSession: boolean,
   ): boolean {
-    if (running.client.provider !== "antigravity") return false;
+    if (running.client.provider !== "antigravity" && running.client.provider !== "opencode") return false;
     if (status === "completed") this.#sessionFailures.delete(threadId);
     if (status !== "failed" || !count) return false;
     const failures = (this.#sessionFailures.get(threadId) ?? 0) + 1;
