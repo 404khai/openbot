@@ -3427,12 +3427,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       reply: (agentId, deliveryId) => this.#liveVoiceReply(agentId, deliveryId),
       turn: (deliveryId) => this.#mailbox.getDelivery(deliveryId)?.delivery.turnId ?? null,
       questions: (agentId, turnId, requestId) => this.#attention.speakableQuestions(agentId, turnId, requestId),
+      waitingApprovals: (agentId, taskId) => this.#waitingApprovalsInCall(agentId, taskId),
       queued: (deliveryId) => this.#mailbox.getDelivery(deliveryId)?.delivery.status === "queued",
       queueNoticeDelay: Effect.sleep(2_000),
       busy: (agentId, taskId) => this.#drain.busyWithOtherWork(agentId, taskId),
       answer: (agentId, threadId, turnId, taskId) => {
-        const calledThreadId = taskId === null ? this.#store.get(agentId)?.threadId : this.#tasks.threadId(taskId);
-        if (calledThreadId !== threadId) return null;
+        if (this.#calledThreadId(agentId, taskId) !== threadId) return null;
         return this.#turnAnswer(agentId, turnId, taskId === null ? undefined : threadId);
       },
       summarize: (agentId, prompt) => this.#liveVoiceSummary(agentId, prompt),
@@ -3460,6 +3460,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       earlierTurns: (deliveryId) => this.#mailbox.earlierTurnIds(deliveryId),
       answer: (agentId, turnId) => this.#turnAnswer(agentId, turnId),
       turn: (deliveryId) => this.#mailbox.getDelivery(deliveryId)?.delivery.turnId ?? null,
+      waitingApprovals: (agentId, taskId) => this.#waitingApprovalsInCall(agentId, taskId),
       emit: (event, memberId) => this.emit("geminiLive", event, memberId),
       redact: (text) => this.#mcp.redact(text),
       ...(options.geminiLiveFetch ? { fetch: options.geminiLiveFetch } : {}),
@@ -10962,6 +10963,15 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         ),
       );
   }).bind(this);
+
+  #calledThreadId(agentId: string, taskId: string | null): string | null {
+    return (taskId === null ? this.#store.get(agentId)?.threadId : this.#tasks.threadId(taskId)) ?? null;
+  }
+
+  #waitingApprovalsInCall(agentId: string, taskId: string | null): (string | number)[] {
+    const threadId = this.#calledThreadId(agentId, taskId);
+    return threadId === null ? [] : this.#attention.waitingApprovalsInThread(agentId, threadId);
+  }
 
   #liveVoiceReply(agentId: string, deliveryId: string): LiveVoiceReply | null {
     const delivery = this.#mailbox.getDelivery(deliveryId)?.delivery;
