@@ -7,6 +7,11 @@ import {
   type SignInRelayStatus,
   type TestMcpServerInput,
 } from "@openbot/contracts/ipc";
+import {
+  MCP_SIGN_IN_RETURN_ORIGIN,
+  type McpSignInReturnClient,
+  mcpSignInReturnUrl,
+} from "@openbot/contracts/mcp-sign-in-return";
 import type { ProviderAccountRelayProvider } from "@openbot/contracts/team-protocol/provider-account-relays";
 import type { ProviderSignInRelayProvider } from "@openbot/contracts/team-protocol/provider-sign-in-relays";
 import { sourceText } from "@openbot/i18n/source";
@@ -18,14 +23,11 @@ import type { ProviderAccountsHost } from "./provider-accounts-host";
 import type { ProviderHostSignIns } from "./provider-host-sign-ins";
 import { HttpError } from "./team-api/http-error";
 
-export type SignInRelayProvider = ProviderSignInRelayProvider;
-
 const SIGN_IN_RELAY_TTL_MS = 10 * 60_000;
 const FLOW_LIMIT = 16;
 const REPLAY_TIMEOUT = Duration.seconds(10);
 const SUCCESS_PAGE_TIMEOUT = Duration.seconds(3);
 const PRINTED_LINK_AGE_MS = 60 * 60_000;
-export type SignInRelayView = SignInRelayStatus;
 
 export interface RelaySignIn {
   key: string;
@@ -35,7 +37,6 @@ export interface RelaySignIn {
 
 interface RelayTarget extends RelaySignIn {
   keepsEarlier?: true;
-  acceptsWaitingState?: true;
   deliver: (query: URLSearchParams, pageUrl: string) => Effect.Effect<boolean>;
   refuse?: (query: URLSearchParams, pageUrl: string) => Effect.Effect<unknown>;
 }
@@ -61,8 +62,10 @@ export interface SignInRelayHostDependencies {
   accounts: Pick<ProviderAccountsHost, "startRelay" | "relayStatus" | "cancelSignIn">;
   receiveMcpGrant: (state: string, code: string) => boolean;
   receiveMcpRefusal: (state: string) => boolean;
+  cancelMcpSignInPage: (state: string) => boolean;
   printedLink: (agentId: string, url: string) => boolean;
   atHost?: (sessionId: string) => boolean;
+  returnOrigin?: (client: McpSignInReturnClient) => string;
   now?: () => number;
 }
 
@@ -84,19 +87,23 @@ export class SignInRelayHost {
     return this.#startMcp(memberId, input, deepLinkRedirectUrl);
   }
 
+  startMcpReturn(memberId: string, input: TestMcpServerInput, client: McpSignInReturnClient) {
+    const origin = this.#dependencies.returnOrigin?.(client) ?? MCP_SIGN_IN_RETURN_ORIGIN;
+    return this.#startMcp(memberId, input, mcpSignInReturnUrl(origin, client));
+  }
+
   readonly #startMcp = Effect.fn("SignInRelayHost.startMcp")(function* (
     this: SignInRelayHost,
     memberId: string,
     input: TestMcpServerInput,
     deepLinkRedirectUrl?: string,
   ) {
-    const { mcp, receiveMcpGrant, receiveMcpRefusal } = this.#dependencies;
+    const { mcp, receiveMcpGrant, receiveMcpRefusal, cancelMcpSignInPage } = this.#dependencies;
     const signIn = yield* mcp.startRelay(input, deepLinkRedirectUrl);
     const url = input.config.url;
     return this.#open(memberId, {
       key: `mcp\n${url}`,
       keepsEarlier: true,
-      acceptsWaitingState: true,
       status: signIn.status,
       deliver: (query) =>
         Effect.sync(() => {
@@ -111,18 +118,25 @@ export class SignInRelayHost {
           const state = query.get("state");
           return state ? receiveMcpRefusal(state) : false;
         }),
-      cancel: () => Effect.void,
+      cancel: () =>
+        Effect.suspend(() => {
+          const page = signIn.status().pageUrl;
+          const state = page ? new URL(page).searchParams.get("state") : null;
+          if (state === null) return signIn.cancel;
+          cancelMcpSignInPage(state);
+          return Effect.void;
+        }),
     });
   });
 
-  startProvider(memberId: string, provider: SignInRelayProvider, sessionId?: string) {
+  startProvider(memberId: string, provider: ProviderSignInRelayProvider, sessionId?: string) {
     return this.#startProvider(memberId, provider, sessionId);
   }
 
   readonly #startProvider = Effect.fn("SignInRelayHost.startProvider")(function* (
     this: SignInRelayHost,
     memberId: string,
-    provider: SignInRelayProvider,
+    provider: ProviderSignInRelayProvider,
     sessionId?: string,
   ) {
     const { providers } = this.#dependencies;
@@ -191,7 +205,7 @@ export class SignInRelayHost {
     });
   }
 
-  status(memberId: string, flowId: string): SignInRelayView {
+  status(memberId: string, flowId: string): SignInRelayStatus {
     return view(this.#flow(memberId, flowId));
   }
 
@@ -212,17 +226,14 @@ export class SignInRelayHost {
     const params = new URLSearchParams(query);
     const page = current.authorizeUrl;
     const state = page ? new URL(page).searchParams.get("state") : null;
-    if (!page || !state) return yield* refuse(400, "error.team.signInRelayMismatch");
-    if (params.get("state") !== state && !flow.target.acceptsWaitingState)
-      return yield* refuse(400, "error.team.signInRelayMismatch");
+    if (!page || !state || params.get("state") !== state) return yield* refuse(400, "error.team.signInRelayMismatch");
+    flow.completed = true;
     if (params.has("error")) {
-      flow.completed = true;
       if (flow.target.refuse) yield* flow.target.refuse(params, page);
       yield* flow.target.cancel();
       return view(flow);
     }
     if (!(yield* flow.target.deliver(params, page))) return yield* refuse(400, "error.team.signInRelayMismatch");
-    flow.completed = true;
     return view(flow);
   });
 
@@ -288,7 +299,7 @@ function linkEndsAt(text: string, end: number): boolean {
   return /[.,;:!?]/.test(next) && (end + 1 === text.length || /[\s<>"'`)\]]/.test(text.charAt(end + 1)));
 }
 
-function view(flow: Flow): SignInRelayView {
+function view(flow: Flow): SignInRelayStatus {
   const { pageUrl, result } = flow.target.status();
   return { authorizeUrl: pageUrl, callback: pageUrl ? loopbackCallback(pageUrl) : null, result };
 }

@@ -422,8 +422,9 @@ export class HostEventsService implements HostEventsApi {
   readonly saveRoutine = Effect.fn("HostEvents.saveRoutine")(function* (
     this: HostEventsService,
     input: SaveEventRoutineInput,
+    options?: { legacyChat: boolean },
   ) {
-    const { saved, secret } = yield* this.#saveRecord(input);
+    const { saved, secret } = yield* this.#saveRecord(input, options?.legacyChat === true);
     yield* this.syncRoutes({ all: false });
     const current = yield* eventStep(() => this.#options.routines.get(input.owner, saved.id) ?? saved);
     return {
@@ -648,10 +649,6 @@ export class HostEventsService implements HostEventsApi {
       let changed = false;
       for (const routeId of yield* eventStep(() => routes.pendingRevocations())) {
         if (!isCurrent()) return true;
-        if (this.#options.accountPrincipal() === null) {
-          relay.setEnabled(false);
-          return true;
-        }
         const revoked = yield* Effect.result(relay.revokeRoute(routeId));
         if (!isCurrent()) return true;
         if (revoked._tag === "Failure") failed = true;
@@ -665,10 +662,6 @@ export class HostEventsService implements HostEventsApi {
       let hostChecked = false;
       for (const route of current) {
         if (!isCurrent()) return true;
-        if (this.#options.accountPrincipal() === null) {
-          relay.setEnabled(false);
-          return true;
-        }
         if (!options.all && route.url !== null) continue;
         if (!hostChecked) {
           hostChecked = true;
@@ -697,10 +690,6 @@ export class HostEventsService implements HostEventsApi {
         }
       }
       if (!isCurrent()) return true;
-      if (this.#options.accountPrincipal() === null) {
-        relay.setEnabled(false);
-        return true;
-      }
       const enabled = current.length > 0;
       if (changed && enabled) relay.refresh();
       relay.setEnabled(enabled);
@@ -822,7 +811,7 @@ export class HostEventsService implements HostEventsApi {
   }
 
   readonly #saveRecord = Effect.fn("HostEvents.saveRecord")(
-    function* (this: HostEventsService, input: SaveEventRoutineInput) {
+    function* (this: HostEventsService, input: SaveEventRoutineInput, legacyChat: boolean) {
       const { owner, trigger } = input;
       const routines = this.#options.routines;
       yield* this.#requireOwner(owner);
@@ -852,6 +841,8 @@ export class HostEventsService implements HostEventsApi {
           ...(input.limitPolicy === undefined ? {} : { limitPolicy: input.limitPolicy }),
           ...(input.missedPolicy === undefined ? {} : { missedPolicy: input.missedPolicy }),
           ...(input.runIn === undefined ? {} : { runIn: input.runIn }),
+          ...(input.endsAt === undefined ? {} : { endsAt: input.endsAt }),
+          ...(legacyChat ? { runIn: "chat" as const, legacyChat } : {}),
         }),
       );
       if (existing && (existing.trigger.kind === "webhook") !== (trigger.kind === "webhook"))

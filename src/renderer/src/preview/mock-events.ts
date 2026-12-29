@@ -47,6 +47,14 @@ export function createMockEvents(
       const id = existing?.id ?? input.id ?? nextId("routine");
       const wasWebhook = existing?.trigger.kind === "webhook";
       const secret = input.trigger.kind === "webhook" && !wasWebhook ? mockSecret() : null;
+      const keepsEndTime =
+        input.owner.kind === "agent" && input.trigger.kind === "schedule" && input.trigger.schedule.kind !== "once";
+      const endsAt = keepsEndTime
+        ? input.endsAt === undefined
+          ? existing?.endsAt
+          : (input.endsAt ?? undefined)
+        : undefined;
+      const ended = existing?.ended && !input.active ? existing.ended : undefined;
       const routine: EventRoutine = {
         id,
         owner: clone(input.owner),
@@ -59,6 +67,8 @@ export function createMockEvents(
         ...(input.limitPolicy === undefined ? {} : { limitPolicy: input.limitPolicy }),
         ...(input.missedPolicy === undefined ? {} : { missedPolicy: input.missedPolicy }),
         ...(input.owner.kind === "agent" ? { runIn: input.runIn ?? existing?.runIn ?? "chat" } : {}),
+        ...(endsAt ? { endsAt } : {}),
+        ...(ended ? { ended } : {}),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
@@ -106,9 +116,7 @@ export function createMockEvents(
       if (!findRoutine(input.routineId, input.owner)) throw new Error("Routine not found.");
       return listRuns(input);
     },
-    connectAgain: async () => {
-      delete status.removed;
-    },
+    connectAgain: async () => {},
     getWebhookDomain: async () => ({ domain }),
     setWebhookDomain: async (input) => {
       domain = input.domain;
