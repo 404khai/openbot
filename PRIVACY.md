@@ -2157,7 +2157,7 @@ display. It is off by default, and you turn it on for each server in Server Sett
 it is on, the app tells the server a random computer id, the computer's name, its system, your home folder, your shell and
 the approval mode, through the same encrypted connection, when they change and every 30 seconds. Only
 a message that you send yourself can make an agent use your computer. In "Ask each time" mode, the app
-asks you before each action (Deny, Allow, Always allow this agent); "Always allow this agent" lasts until the app quits.
+asks you before each action (Deny, Allow, Allow this agent until you stop sharing). The last choice also ends when the app quits.
 In "Full access" mode, the app does not ask, so the people who control the server can control this
 computer. What an action returns goes to your server and to the model provider of the agent: command
 output, file contents, folder lists and screenshots. Text that an agent writes goes from your server

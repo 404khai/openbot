@@ -1585,12 +1585,12 @@ data channel is necessary. The model is the same as for the member's Chrome (abo
 - **Wait line.** The question opens only on the shared computer. When an action on a computer in "Ask each
   time" mode has no answer after 3 s, the host sends a `turn-progress` event, so the activity line of the
   chat says which computer to look at. The host sends it again when another tool of the turn ends while
-  the action still waits. The host cannot know if a question is open ("Always allow this agent" is kept on
+  the action still waits. The host cannot know if a question is open ("Allow this agent until you stop sharing" is kept on
   the desktop), so the line says "if". There is no line for `computer_tools`, in "Full access" mode, or
   for a turn that ended. In the "classic" response style, the newest comment of the agent shows in place
   of the line. The timeout text names the computer and its screen.
 - **Approval.** In "Ask each time" mode, the desktop shows one question at a time (Deny / Allow /
-  "Always allow this agent") in its own window (`src/main/client-computer-approval-window.ts`) with the agent, the server and
+  "Allow this agent until you stop sharing") in its own window (`src/main/client-computer-approval-window.ts`) with the agent, the server and
   the full command, target or written text. The text wraps and the window grows to show it, up to 85% of the
   screen height. Longer text scrolls, with a scrollbar that is always visible and a "Scroll down" marker until the end is in
   view. The three buttons stay in view, and only the first click counts. Closing the window, Escape or a window that
@@ -1598,7 +1598,7 @@ data channel is necessary. The model is the same as for the member's Chrome (abo
   written text with a format character or a control character other than tab and line breaks, or a `cwd` or `path` longer than 1,500 characters or with any control or format character (a line break included), fails with no question, and the agent is told to write in
   parts with `append: true` and to put a long command in a script file. Commands, paths and targets
   that hold NUL or a format character (`\p{Cf}`, such as a bidirectional control) are refused on the
-  host and on the desktop, and so is NUL in a written text, so hidden text cannot change what the person reads. "Always allow this agent" lasts for that agent
+  host and on the desktop, and so is NUL in a written text, so hidden text cannot change what the person reads. "Allow this agent until you stop sharing" lasts for that agent
   and server until the app quits, the mode changes or sharing stops. The approval deadline counts from
   the arrival of the command, so a question that waits behind another one cannot run a command that the
   host already stopped waiting for. Turning sharing off closes the open questions and stops the running
@@ -1622,7 +1622,7 @@ data channel is necessary. The model is the same as for the member's Chrome (abo
   the flag, because an older desktop cannot decode them. The desktop (`src/main/client-computer-use.ts`)
   sends the call through the tap socket of the agent session `remote:<serverId>:<agentId>`, so the
   member sees the agent cursor, the rim glow and the agent name and color (`agentColor` in the command
-  event) as for a local agent. In "Ask" mode, "Allow" covers one call, and "Always allow this agent"
+  event) as for a local agent. In "Ask" mode, "Allow" covers one call, and "Allow this agent until you stop sharing"
   covers the agent until sharing stops. The approval shows the tool name and the arguments as JSON,
   with the same 1,500-character and hidden-character limits as `run`. One agent's calls run one at a
   time on its session. The tray "Stop" item stops the agent and ends its session; the next call
