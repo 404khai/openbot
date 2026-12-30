@@ -501,6 +501,7 @@ interface ChatMessageListProps {
   accessibilityHidden?: boolean;
   activity?: MobileAgentActivity;
   activities?: MobileAgentActivity[];
+  waitsForBackgroundWork?: boolean;
   agents: MobileAgent[];
   motion: ChatMotion;
   sending: boolean;
@@ -2691,6 +2692,7 @@ export const ChatMessageList = memo(function ChatMessageList({
   accessibilityHidden = false,
   activity,
   activities,
+  waitsForBackgroundWork = false,
   agents,
   motion,
   sending,
@@ -3607,17 +3609,16 @@ export const ChatMessageList = memo(function ChatMessageList({
         : undefined;
     const turnId = activity?.turnId ?? activeTurnId;
     const replyExpected = activity ? activity.phase !== "waiting" : awaitingTurn && !sending;
-    if (
-      !(
-        activity ||
-        sending ||
-        awaitingTurn ||
-        startingProvider ||
-        savedChatWorks(messages, activeTurnId) ||
-        pendingReveal
-      )
-    )
-      return null;
+    const working =
+      activity ||
+      sending ||
+      awaitingTurn ||
+      startingProvider ||
+      savedChatWorks(messages, activeTurnId) ||
+      pendingReveal;
+    if (!working && !(waitsForBackgroundWork && online)) return null;
+    const label = working ? activityLabel : t("mobile.chat.activity.backgroundWork");
+    const mood = working ? agentActivityMood(activity) : "waiting";
     const pressTarget = turnId
       ? onOpenTurn
         ? { key: `turn:${turnId}`, handler: onOpenTurn, onPress: () => onOpenTurn(turnId) }
@@ -3634,10 +3635,10 @@ export const ChatMessageList = memo(function ChatMessageList({
       handler: pressTarget?.handler ?? null,
       spec: {
         key: activity?.agentId ?? activityAgent?.id ?? target.id,
-        label: activityLabel,
-        accessibilityLabel: `${activityAgent?.name ?? target.name}: ${activityLabel}`,
+        label,
+        accessibilityLabel: `${activityAgent?.name ?? target.name}: ${label}`,
         agent: activityAgent,
-        mood: animateActivity ? agentActivityMood(activity) : "idle",
+        mood: animateActivity ? mood : "idle",
         online,
         animateAvatar: animateActivity,
         onPress: pressTarget?.onPress,
@@ -3646,7 +3647,7 @@ export const ChatMessageList = memo(function ChatMessageList({
           motion.historyVisible &&
           motion.responseVisible &&
           !reducedMotion &&
-          activity?.phase !== "waiting" &&
+          mood !== "waiting" &&
           !silentLabel,
       },
     };

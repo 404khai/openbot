@@ -61,7 +61,7 @@ import {
 } from "@/features/voice/model/voice-call";
 import { useVoiceSettings } from "@/features/voice/model/voice-settings";
 import { ConnectionStatus } from "@/features/workspace/components/connection-status";
-import { useTurnStepLinesOf } from "@/features/workspace/components/use-agent-activity";
+import { useTurnStepLinesOf, useWaitsForBackgroundWork } from "@/features/workspace/components/use-agent-activity";
 import {
   useBrowserRequests,
   useOwnedBrowserPermissionRequests,
@@ -735,6 +735,7 @@ export function ChatView({
   }, [isFocused, composerFocus, target.kind, target.serverId, target.id]);
   const lastUserId =
     messages.findLast((message) => message.kind === "message" && message.author === "user")?.id ?? null;
+  const waitsForBackgroundWork = useWaitsForBackgroundWork(target.serverId, target.id, null);
   const [awaitingTurn, setAwaitingTurn] = useState(false);
   const startingDeliveryId =
     target.kind === "agent" && activeTurnId === null
@@ -1389,6 +1390,7 @@ export function ChatView({
                   online={serverOnline}
                   activity={activity}
                   activities={activities}
+                  waitsForBackgroundWork={waitsForBackgroundWork}
                   historyState={
                     ready
                       ? "ready"
