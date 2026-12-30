@@ -147,6 +147,7 @@ import {
   openCodeModelName,
   openCodeSignInMessage,
 } from "./opencode-config";
+import { OPENCODE_DISCOVERED_MODELS_PLUGIN } from "./opencode-discovered-models-plugin";
 import { OPENCODE_GO_KEY_PLUGIN } from "./opencode-go-key-plugin";
 import type { OpenCodeHost } from "./opencode-host";
 import {
@@ -928,6 +929,11 @@ function mediaProviderPlugin(cli: AgentCliInfo, context: ProviderClientContext):
     : null;
 }
 
+function discoveredModelsPlugin(cli: AgentCliInfo, context: ProviderClientContext, env: NodeJS.ProcessEnv) {
+  const address = writeOpenCodePlugin(OPENCODE_DISCOVERED_MODELS_PLUGIN, context.providerStateDirectory, cli.version);
+  return address === null ? null : { package: address, options: { configFiles: openCodeUserConfigFiles(env) } };
+}
+
 function openCodeSecrets(context: ProviderClientContext): () => readonly string[] {
   const endpointSecrets = openCodeEndpointSecrets(context);
   const accountKey = context.accountEnvironment?.[OPENCODE_ACCOUNT_KEY_VARIABLE];
@@ -1283,6 +1289,7 @@ export const BUILT_IN_PROVIDER_DRIVERS: readonly BuiltInProviderDriver[] = [
                 nulText: writeOpenCodePlugin(OPENCODE_NUL_TEXT_PLUGIN, context.providerStateDirectory, cli.version),
                 thinkingLimit: thinkingLimitPlugin(cli, context),
                 mediaProvider: mediaProviderPlugin(cli, context),
+                discoveredModels: discoveredModelsPlugin(cli, context, processEnv),
               },
             ),
             ...keyEnv,
