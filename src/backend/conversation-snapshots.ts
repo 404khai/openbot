@@ -349,14 +349,26 @@ function reconcileClaudeHistoryMessages(
     if (isClaudeNarration(message) || quietNarration) storedNarrationTurns.add(message.turnId);
   }
   const storedReasoning = new Map<string, ConversationMessage>();
+  const storedReasoningTexts = new Map<string, string>();
   for (const message of stored) {
     if (!isClaudeReasoning(message) || !message.turnId) continue;
+    storedReasoningTexts.set(message.turnId, `${storedReasoningTexts.get(message.turnId) ?? ""}\n${message.text}`);
     if (message.id === `${message.turnId}:reasoning`) storedReasoning.set(message.turnId, message);
   }
   const importedNarration = new Map<string, ConversationMessage[]>();
   const importedReasoning = new Map<string, ConversationMessage[]>();
   const omitted = new Set<string>();
   for (const message of imported) {
+    if (isClaudeImportedNote(message) && message.turnId) {
+      const text = message.text.trim();
+      if (
+        !storedMessages.has(message.id) &&
+        (storedNarrationTexts.has(`${message.turnId}\n${text}`) ||
+          `${storedReasoningTexts.get(message.turnId) ?? ""}\n`.includes(`\n${text}\n`))
+      )
+        omitted.add(message.id);
+      continue;
+    }
     if (isClaudeReasoning(message) && message.turnId) {
       if (storedNarrationTexts.has(`${message.turnId}\n${message.text.trim()}`)) {
         omitted.add(message.id);
@@ -373,7 +385,7 @@ function reconcileClaudeHistoryMessages(
     importedNarration.set(message.turnId, parts);
   }
   for (const message of imported) {
-    if (!isClaudeAnswer(message) || !message.turnId) continue;
+    if (!isClaudeAnswer(message) || isClaudeImportedNote(message) || !message.turnId) continue;
     const parts = turns.get(message.turnId) ?? [];
     parts.push(message);
     turns.set(message.turnId, parts);
@@ -402,6 +414,10 @@ function reconcileClaudeHistoryMessages(
   }
   for (const [turnId, parts] of turns) {
     const answer = storedMessages.get(`${turnId}:assistant`);
+    if (!answer?.text)
+      for (const part of parts)
+        if (!storedMessages.has(part.id) && storedNarrationTexts.has(`${turnId}\n${part.text.trim()}`))
+          omitted.add(part.id);
     if (!answer || !isClaudeAnswer(answer) || answer.turnId !== turnId) continue;
     const text = parts.map((part) => part.text).join("");
     const narration = importedNarration.get(turnId) ?? [];
@@ -498,8 +514,22 @@ function isClaudeAnswer(message: ConversationMessage): boolean {
   );
 }
 
+export const CLAUDE_REASONING_SUFFIX = ":reasoning";
+export const CLAUDE_IMPORTED_NOTE_SUFFIX = ":narration:0";
+
 export function isClaudeReasoning(message: ConversationMessage): boolean {
-  return message.author === "assistant" && message.itemType === "commentary" && message.id.endsWith(":reasoning");
+  return (
+    message.author === "assistant" && message.itemType === "commentary" && message.id.endsWith(CLAUDE_REASONING_SUFFIX)
+  );
+}
+
+export function isClaudeImportedNote(message: ConversationMessage): boolean {
+  return (
+    message.author === "assistant" &&
+    (message.itemType === "commentary" || message.itemType === ROUTINE_QUIET_ANSWER_ITEM_TYPE) &&
+    message.id.endsWith(CLAUDE_IMPORTED_NOTE_SUFFIX) &&
+    !message.id.startsWith(`${message.turnId}:`)
+  );
 }
 
 export const LOST_BACKGROUND_WORK_TAG = "openbot_lost_background_work";
