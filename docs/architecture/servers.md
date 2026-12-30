@@ -763,9 +763,7 @@ shows Automatic, and the user can choose English there to send it. After the fir
 list in which the user spoke, the client asks once for the spoken language (#41690): a notice above the
 message box, or an alert on the phone. The desktop and the phone save the choice in the preferred
 languages, the web client in the browser. A host without the capability gives no question. Gemini live
-voice gets no list.
-`gemini-4-live` has `inputAudioTranscription.languageCodes`, but Google describes automatic detection
-only for an empty list, and no test with a real call shows the effect of the codes.
+voice uses the same list (below), and does not ask.
 
 `live-voice-threads-v1` (protocol 10) adds an optional `taskId` to `POST /v1/live-voice/start` and
 `POST /v1/gemini-live-voice/start`. The call then belongs to that thread: the host checks that the
@@ -841,6 +839,22 @@ the host. The desktop CSP allows only `wss://generativelanguage.googleapis.com` 
 resumes the session with the resumption handle when Google closes the connection, up to 3 times.
 When Google refuses the resume, or the 3 tries end, the client starts one new session through the start
 route. The new session does not know the earlier spoken turns.
+
+`POST /v1/gemini-live-voice/start` takes an optional `languages`: the same list as in
+`live-voice-languages-v1`, with the same rule for a computer that knows only English (#40031). It has no
+capability: each released host ignores the field and starts the call without languages, and the
+protocol 10 list of a host has no free place (256 names). `zh` has no script, so the client replaces it
+when the first Chinese locale of the app and the system is Traditional Chinese (`geminiLiveLanguages`): `zh-Hant` for
+Taiwan, and `yue` and `zh-Hant` for Hong Kong and Macao. The region comes from the first
+Traditional Chinese locale that has one. The host uses the list two times,
+because the transcript in the chat and the request that Gemini writes for the agent are separate texts:
+it adds the sentence with the language names to the relay instructions, and it sends
+`inputAudioTranscription.languageCodes` for the transcript. The codes are the tags that Google lists for
+live transcription (`googleLanguageTags` in `spoken-languages.ts`), and `zh-Hant` from the list of
+`gemini-4-live`. If Google does not list one of the languages, the host
+sends no codes and keeps the sentence. Google can refuse a code. At the token request, the host asks again
+without codes. At the first connection (close code 1007 or 1008), the client starts the session once more with an empty list.
+No test with a real call has measured the effect of the codes.
 
 When the model calls `ask_agent`, the client sends `POST /v1/gemini-live-voice/ask` with
 `{ sessionId, callId, request, heard }`, where `heard` holds the transcript lines since the last

@@ -4364,6 +4364,20 @@ const geminiApi = createServer((request, response) => {
     const body: Json = JSON.parse(Buffer.concat(chunks).toString("utf8") || "null");
     geminiTokenRequests.push({ path: request.url, key: typeof key === "string" ? key : undefined, body });
     response.setHeader("content-type", "application/json");
+    if (key === "no-languages-key" && JSON.stringify(body).includes("languageCodes")) {
+      response.statusCode = 400;
+      response.end(
+        JSON.stringify({
+          error: {
+            code: 400,
+            message:
+              "Invalid JSON payload received. Unknown name \"languageCodes\" at 'auth_token.bidi_generate_content_setup.input_audio_transcription': Cannot find field.",
+            status: "INVALID_ARGUMENT",
+          },
+        }),
+      );
+      return;
+    }
     if (key === "rejected-key") {
       response.statusCode = 400;
       response.end(
@@ -26847,7 +26861,68 @@ try {
         !JSON.stringify(started.body).includes("gemini-test-key"),
       [summary(started), tokenRequest?.path, field(tokenRequest?.body, "uses")],
     );
-    const sessionId = String(field(started.body, "sessionId"));
+    const setupOf = (response: { body: Json }) => {
+      const setup: Json = JSON.parse(String(field(response.body, "setup") ?? "null"));
+      return {
+        transcription: field(setup, "setup", "inputAudioTranscription"),
+        instructions: String(field(setup, "setup", "systemInstruction", "parts", 0, "text")),
+      };
+    };
+    const startWith = (languages: Json) =>
+      call("POST", route.start, { token: bobToken, ...v10, json: { ...start, languages } });
+    const russian = await startWith(["ru", "no", "zh", "en"]);
+    const russianRequest = geminiTokenRequests.at(-1);
+    const welsh = await startWith(["cy", "en"]);
+    const taiwan = await startWith(["zh-Hant", "en"]);
+    const hongKong = await startWith(["yue", "zh-Hant"]);
+    const empty = await startWith([]);
+    const requestsBeforeWrong = geminiTokenRequests.length;
+    const wrong = await Promise.all(
+      [["Russian"], ["zh-TW"], ["ru", 1], "ru", Array.from({ length: 10 }, () => "zh-Hant")].map(startWith),
+    );
+    const requestsAfterWrong = geminiTokenRequests.length;
+    geminiKey = "no-languages-key";
+    const refused = await startWith(["ru"]);
+    const requestsAfterRefused = geminiTokenRequests.length;
+    geminiKey = "gemini-test-key";
+    check(
+      "Gemini gets the languages of the member in its instructions and as the tags that Google lists, only the instructions when one is not listed, and nothing for a client that sends none (#40031)",
+      isDeepStrictEqual(setupOf(started).transcription, {}) &&
+        !setupOf(started).instructions.includes("The user's languages") &&
+        setupOf(empty).instructions === setupOf(started).instructions &&
+        isDeepStrictEqual(setupOf(empty).transcription, {}) &&
+        isDeepStrictEqual(setupOf(russian).transcription, {
+          languageCodes: ["ru-RU", "nb-NO", "cmn-Hans-CN", "en-US"],
+        }) &&
+        setupOf(russian).instructions.includes("most used first: Russian, Norwegian, Chinese, English.") &&
+        isDeepStrictEqual(
+          field(russianRequest?.body, "bidiGenerateContentSetup", "inputAudioTranscription"),
+          setupOf(russian).transcription,
+        ) &&
+        isDeepStrictEqual(setupOf(welsh).transcription, {}) &&
+        setupOf(welsh).instructions.includes("most used first: Welsh, English."),
+      [setupOf(russian), setupOf(welsh)],
+    );
+    check(
+      "Traditional Chinese keeps its script and Cantonese its own tag, and neither gets the Simplified Mandarin tag (#40031)",
+      isDeepStrictEqual(setupOf(taiwan).transcription, { languageCodes: ["zh-Hant", "en-US"] }) &&
+        setupOf(taiwan).instructions.includes("most used first: Traditional Chinese, English.") &&
+        isDeepStrictEqual(setupOf(hongKong).transcription, { languageCodes: ["yue-Hant-HK", "zh-Hant"] }) &&
+        setupOf(hongKong).instructions.includes("most used first: Cantonese, Traditional Chinese."),
+      [setupOf(taiwan), setupOf(hongKong)],
+    );
+    check(
+      "a wrong Gemini language list gets 400, and a call starts without tags when Google refuses them (#40031)",
+      wrong.every((response) => response.status === 400) &&
+        requestsAfterWrong === requestsBeforeWrong &&
+        refused.status === 200 &&
+        requestsAfterRefused === requestsAfterWrong + 2 &&
+        isDeepStrictEqual(setupOf(refused).transcription, {}) &&
+        setupOf(refused).instructions.includes("most used first: Russian."),
+      [wrong.map(summary), summary(refused), requestsAfterRefused - requestsAfterWrong],
+    );
+    const startedAgain = await call("POST", route.start, { token: bobToken, ...v10, json: start });
+    const sessionId = String(field(startedAgain.body, "sessionId"));
     const heard = [
       { role: "user", text: "  What is on my list?  " },
       { role: "assistant", text: "Let me ask." },
