@@ -947,7 +947,12 @@ and no capability or client change is needed. `application-services.ts` gives th
   `http` and `https` links, so the agent gives the web link; the desktop and the web client open it
   in the app. A link that the host cannot make is left out.
 - `email_update` marks read or unread, stars, archives, moves to trash or a folder, and tags. After
-  a move, the id keeps working with the new message refs.
+  a move, the id keeps working with the new message refs. On Gmail, archive also takes the other
+  messages of the conversation out of the Inbox (`email-gmail.ts`): Gmail finds them by its
+  conversation ID, and `messagesGroupedWith` keeps those that OpenBot groups with the listed
+  messages. They keep their labels. The answer gives their number (`alsoArchived`), the other ids
+  that hold them (`otherIds`, at most 10), and the number of separate emails of the Gmail conversation that stay
+  in the Inbox (`leftInInbox`). Trash and move act only on the listed messages.
 - `email_organize` makes, renames, deletes and marks read folders, makes, renames, recolors and
   deletes tags, sets and removes folder icons, puts the folders of a mailbox and the tags in order
   (`folder-order`, `tag-order`; the folders and tags that it does not name follow), and sets and
@@ -1081,6 +1086,8 @@ The answers go through `redactMcpForAgent`, and the subject and text of a sent m
   ignores a move or does not confirm it, mail that arrived after the folder was opened, and the undo
   of an archive from All Mail. It also reads mail that has an HTML page in its plain text part. It
   writes `.openbot-build/email-move-e2e/report.json`.
+- `scripts/email-gmail-archive-e2e.ts` archives, moves and trashes mail with the agent tool on a local
+  IMAP server with the Gmail extension. It writes `.openbot-build/email-gmail-archive-e2e/report.json`.
 - `scripts/email-draft-formatting-e2e.ts` saves drafts on a local IMAP server: a draft with
   formatting stays in Drafts after a save, and a draft with plain HTML or text only is replaced. It
   also checks which drafts the desktop and the phone let the user change, a received email with HTML

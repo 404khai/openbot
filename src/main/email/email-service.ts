@@ -109,6 +109,7 @@ import {
 } from "./email-drafts";
 import { emailError, logAccountCheckFailure, SMTP_OFF_REASON } from "./email-errors";
 import { type FolderList, folderWithRole, listFolders, versionTracksChanges, versionValidity } from "./email-folders";
+import { gmailConversationRefs } from "./email-gmail";
 import {
   closeImap,
   connectImap,
@@ -142,6 +143,7 @@ import {
 } from "./email-microsoft";
 import type {
   EmailArrivalListener,
+  EmailConversationRefs,
   EmailError,
   EmailFiledSendResult,
   EmailService,
@@ -2084,6 +2086,23 @@ export function createEmailService(options: EmailServiceOptions): EmailService {
     return { thread: null } satisfies EmailLocateResult;
   });
 
+  const conversationRefs = Effect.fn("EmailService.conversationRefs")(function* (
+    input: Pick<EmailThreadInput, "accountId" | "refs">,
+  ) {
+    yield* load;
+    return yield* withSession(input.accountId, (session, access) =>
+      Effect.gen(function* () {
+        if (!isGmail(session.client)) return { joined: [], unlisted: [], separate: [] } satisfies EmailConversationRefs;
+        const folders = yield* knownFolders(
+          session,
+          input.accountId,
+          input.refs.map((ref) => ref.folderPath),
+        );
+        return yield* gmailConversationRefs(session, folders, input.refs, access.account);
+      }),
+    );
+  });
+
   const attachment = Effect.fn("EmailService.attachment")(function* (input: EmailAttachmentInput) {
     yield* load;
     return yield* withSession(input.accountId, (session) => downloadAttachment(session, input));
@@ -2280,6 +2299,7 @@ export function createEmailService(options: EmailServiceOptions): EmailService {
     list: gated(list),
     thread: gated(thread),
     apply: gated(apply),
+    conversationRefs: gated(conversationRefs),
     send: gated(send),
     saveDraft: gated(saveDraft),
     deleteDraft: gated(deleteDraft),
