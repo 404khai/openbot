@@ -17,7 +17,21 @@ import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger } from "@openbot/logging";
 import { Effect, Option, Result, Schema } from "effect";
 import { readLimitedBody } from "../limited-body";
-import { isReadInFull, type LiveVoiceOwner, type LiveVoiceRelayed, type LiveVoiceReply } from "./live-voice";
+import {
+  isReadInFull,
+  type LiveVoiceOwner,
+  type LiveVoiceRelayed,
+  type LiveVoiceReply,
+  UNHEARD_REQUEST_NOTE,
+} from "./live-voice";
+import {
+  hasMostlyNewWords,
+  hasNewWords,
+  includesWords,
+  type LiveVoiceRepeat,
+  requestWords,
+  userWords,
+} from "./live-voice-lines";
 import { openBotVoicePersonality } from "./openbot-personality";
 import { onlyAnnouncesNextStep } from "./plan-continuation";
 import { googleLanguageTags, spokenLanguagesInstruction } from "./spoken-languages";
@@ -30,7 +44,6 @@ const SESSION_TOKEN_MS = 30 * 60_000;
 const NEW_SESSION_TOKEN_MS = 60_000;
 const REASON_LIMIT = 160;
 const VOICE_NAME_LIMIT = 80;
-const HEARD_LINE_LIMIT = 20;
 const ANSWER_LIMIT = 100_000;
 const ASK_TOOL = "ask_agent";
 const EMPTY_REQUEST = "The request is empty.";
@@ -126,6 +139,9 @@ interface GeminiSession {
   readonly earlyAnswers: boolean;
   readonly calls: Set<string>;
   readonly turnAnswers: Set<string>;
+  spoken: string;
+  saidUnheard: boolean;
+  wordsAreLate: boolean;
 }
 
 interface PendingAsk {
@@ -142,12 +158,6 @@ interface RequestAnswer {
   readonly success: boolean;
   readonly text: string;
 }
-
-const requestWords = (text: string) =>
-  text
-    .toLocaleLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
 
 function geminiLiveSetup(
   agentName: string,
@@ -261,6 +271,9 @@ export class GeminiLiveVoice {
       earlyAnswers,
       calls: new Set(),
       turnAnswers: new Set(),
+      spoken: "",
+      saidUnheard: false,
+      wordsAreLate: false,
     };
     this.#sessions.set(session.id, session);
     return { sessionId: session.id, token, setup: JSON.stringify({ setup }) } satisfies GeminiLiveSession;
@@ -291,20 +304,32 @@ export class GeminiLiveVoice {
       this.#tellWaitingApproval(same);
       return;
     }
+    const heard = heardLines(input.heard);
+    const said = userWords(heard);
+    if (!said && this.#isUnheard(session, request)) {
+      this.#sayUnheard(session, input.callId);
+      return;
+    }
+    const repeats = this.#repeats(session, request, said);
+    const { wordsAreLate } = session;
+    if (said) {
+      session.spoken = `${repeats === "sent-part" ? session.spoken : ""} ${said} ${request}`;
+      session.saidUnheard = false;
+    }
+    if (repeats !== "sent-part") session.wordsAreLate = hasMostlyNewWords(request, said);
     const pending: PendingAsk = { session, callId: input.callId, deliveryId: null, words, said: new Set() };
     this.#asks.add(pending);
-    const heard = heardLines(input.heard);
-    const said = heard.flatMap((line) => (line.role === "user" ? [line.text] : [])).join("\n");
     const sent = yield* this.#hooks
       .send(
         session.agentId,
-        { shown: said || request, request, heard },
+        { shown: said || request, request, heard, repeats },
         session.owner?.sender,
         session.owner?.privileged ?? true,
         session.taskId,
       )
       .pipe(Effect.result);
     if (Result.isFailure(sent)) {
+      session.wordsAreLate = wordsAreLate;
       const cause = sent.failure.cause;
       const text = cause instanceof Error ? cause.message : String(cause);
       if (this.#asks.delete(pending)) this.#answer(session, pending.callId, { success: false, text });
@@ -399,6 +424,30 @@ export class GeminiLiveVoice {
     if (waiting.length === 0 || (told?.callId === callId && told.cards.some((card) => waiting.includes(card)))) return;
     ask.approvalNotice = { callId, cards: waiting };
     this.#sendResult(session, callId, true, LIVE_VOICE_APPROVAL_NOTICE, true);
+  }
+
+  #hasOpenAsk(session: GeminiSession): boolean {
+    return [...this.#asks].some((ask) => ask.session === session && ask.said.size === 0);
+  }
+
+  #isUnheard(session: GeminiSession, request: string): boolean {
+    return session.spoken !== "" && !this.#hasOpenAsk(session) && !includesWords(session.spoken, request);
+  }
+
+  #repeats(session: GeminiSession, request: string, said: string): LiveVoiceRepeat {
+    if (this.#hasOpenAsk(session) && hasNewWords(request, said) && !hasNewWords(request, session.spoken))
+      return "sent-part";
+    return session.wordsAreLate && said ? "late-words" : null;
+  }
+
+  #sayUnheard(session: GeminiSession, callId: string): void {
+    if (session.saidUnheard) {
+      this.#sendResult(session, callId, true, GEMINI_LIVE_ANSWERED_MARK);
+      return;
+    }
+    session.saidUnheard = true;
+    logger.warn("The voice made a request that the user did not say.");
+    this.#answer(session, callId, { success: false, text: UNHEARD_REQUEST_NOTE });
   }
 
   #answer(session: GeminiSession, callId: string, reply: LiveVoiceReply, more = false): void {
@@ -512,10 +561,7 @@ export class GeminiLiveVoice {
 }
 
 function heardLines(lines: readonly GeminiLiveLine[]): GeminiLiveLine[] {
-  return lines
-    .map((line) => ({ role: line.role, text: line.text.trim() }))
-    .filter((line) => line.text)
-    .slice(-HEARD_LINE_LIMIT);
+  return lines.map((line) => ({ role: line.role, text: line.text.trim() })).filter((line) => line.text);
 }
 
 function isWholeAnswer(reply: LiveVoiceReply): boolean {
