@@ -6,7 +6,7 @@ import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import {
   type CanUseTool,
   createSdkMcpServer,
@@ -382,6 +382,21 @@ function settingsBaseUrl(settings: DynamicRecord): string | undefined {
   return isDynamicRecord(settings.env) && isString(settings.env.ANTHROPIC_BASE_URL)
     ? settings.env.ANTHROPIC_BASE_URL
     : undefined;
+}
+
+const CLAUDE_GATEWAY_LIST_MS = 3_000;
+const CLAUDE_GATEWAY_LIST_MAX_MS = 60_000;
+const CLAUDE_GATEWAY_LIST_SAVE_MS = 500;
+const CLAUDE_LATE_LIST_KEEP_MS = 60_000;
+export const CLAUDE_MODELS_LISTED = "openbot/claudeModels/listed";
+
+function claudeGatewayListWaitMs(environment: DynamicRecord): number {
+  const value = (name: string) => String(environment[name] ?? "").trim();
+  const discovery = value("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY").toLowerCase();
+  if (["", "0", "false", "no", "off"].includes(discovery)) return 0;
+  if (customClaudeApiHost(value("ANTHROPIC_BASE_URL")) === null) return 0;
+  const limit = Number(value("CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS"));
+  return Math.min(limit > 0 ? limit : CLAUDE_GATEWAY_LIST_MS, CLAUDE_GATEWAY_LIST_MAX_MS) + CLAUDE_GATEWAY_LIST_SAVE_MS;
 }
 
 function customClaudeApiHost(baseUrl: string | undefined): string | null {
@@ -1197,6 +1212,7 @@ interface ClaudeQuery extends AsyncIterable<ClaudeStreamMessage> {
   interrupt(options?: { cancelQueued?: boolean }): Promise<unknown>;
   cancelAsyncMessage?(messageUuid: string): Promise<unknown>;
   supportedModels(): Promise<ModelInfo[]>;
+  reinitialize?(): Promise<{ models: ModelInfo[] }>;
   supportedCommands?(): Promise<SlashCommand[]>;
   getContextUsage?(options: { detail: "summary" }): Promise<unknown>;
   initializationResult?(): Promise<unknown>;
@@ -1420,6 +1436,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #serverRequests = new PendingServerRequests((request) => this.emit("request", request));
   readonly #modelEffortCapabilities = new Map<string, ClaudeEffortCapability>();
   #modelSdkValues: ReadonlyMap<string, string> = new Map();
+  #lateModels: { models: unknown[]; listedAt: number } | null = null;
+  #lateModelsWaitMs = 0;
   readonly #restrictedModels = new WeakMap<ThreadRuntime, Set<string>>();
   readonly #turnContext: TurnContext;
   readonly #threadResumes = new Map<string, Deferred.Deferred<void, ProviderClientOperationError>>();
@@ -1599,6 +1617,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   ): Effect.fn.Return<void, ProviderClientOperationError> {
     const cause = this.#running ? "clientStopped" : "exit";
     this.#running = false;
+    this.#lateModels = null;
     for (const threadId of this.#lostWork.keys()) this.#keepUntoldLostWork(threadId);
     this.#lostWork.clear();
     this.#lostWorkWakes.clear();
@@ -2237,7 +2256,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         return yield* providerSync(() => decoder(response));
       }
       case "model/list": {
-        const response = { data: yield* this.#listModelsEffect(timeoutMs) };
+        const late = this.#lateModels;
+        this.#lateModels = null;
+        const current = late && Date.now() - late.listedAt < CLAUDE_LATE_LIST_KEEP_MS ? late.models : null;
+        const response = { data: current ?? (yield* this.#listModelsEffect(timeoutMs)) };
         return yield* providerSync(() => decoder(response));
       }
       case "thread/start": {
@@ -2419,21 +2441,61 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     );
   });
 
-  readonly #listModelsEffect = Effect.fn("ClaudeAgentClient.listModels")(function* (
+  lateModelsWaitMs(): number {
+    return this.#lateModelsWaitMs;
+  }
+
+  readonly #gatewayListWaitMs = Effect.fn("ClaudeAgentClient.gatewayListWaitMs")(function* (
+    this: ClaudeAgentClient,
+    environment: Options["env"],
+  ) {
+    const file = yield* readClaudeSettingsFile(join(this.#configDirectory(), "settings.json"));
+    const { env } = this.#userSetup()
+      ? file
+      : withoutReplacedGateway(claudeSignInSettings(file), this.#agentEnvironment?.());
+    return claudeGatewayListWaitMs({ ...environment, ...(isDynamicRecord(env) ? env : {}) });
+  });
+
+  #listModelsEffect(timeoutMs: number | undefined): Effect.Effect<unknown[], ProviderClientOperationError> {
+    const reader = Scope.makeUnsafe();
+    const closeReader = Scope.close(reader, Exit.void);
+    return this.#readModelsEffect(timeoutMs).pipe(
+      Effect.provideService(Scope.Scope, reader),
+      Effect.onExit((exit) =>
+        Exit.isSuccess(exit) && exit.value.late && this.#scope.state._tag !== "Closed"
+          ? exit.value.late.pipe(Effect.ensuring(closeReader), Effect.forkIn(this.#scope, { startImmediately: true }))
+          : closeReader,
+      ),
+      Effect.map(({ models }) => models),
+    );
+  }
+
+  readonly #readModelsEffect = Effect.fn("ClaudeAgentClient.readModels")(function* (
     this: ClaudeAgentClient,
     timeoutMs: number | undefined,
-  ): Effect.fn.Return<unknown[], ProviderClientOperationError, Scope.Scope> {
+  ): Effect.fn.Return<
+    { models: unknown[]; late: Effect.Effect<void> | null },
+    ProviderClientOperationError,
+    Scope.Scope
+  > {
     const stderr = new ClaudeStderrTail(this.#sdkLaunch.throughWrapper);
     const options = yield* this.#probeOptionsEffect(stderr);
     const input = new AsyncMessageQueue();
-    const claudeQuery = yield* providerSync(() =>
-      this.#createQuery({
-        prompt: input,
-        options,
-      }),
+    const claudeQuery = yield* Effect.acquireRelease(
+      providerSync(() =>
+        this.#createQuery({
+          prompt: input,
+          options,
+        }),
+      ),
+      (started) =>
+        Effect.sync(() => {
+          input.close();
+          started.close();
+        }),
     );
-    return yield* Effect.gen({ self: this }, function* () {
-      const discovery = providerCall(() => stderr.explain(claudeQuery.supportedModels()));
+    const read = Effect.fnUntraced({ self: this }, function* (list: () => Promise<ModelInfo[]>) {
+      const discovery = providerCall(() => stderr.explain(list()));
       const discovered = yield* timeoutMs === undefined
         ? discovery
         : discovery.pipe(
@@ -2484,15 +2546,26 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       this.#modelSdkValues = sdkValues;
       for (const id of sdkValues.keys()) CLAUDE_LISTED_MODELS.add(id);
       return result;
-    }).pipe(
-      Effect.ensuring(
+    });
+    const models = yield* read(() => claudeQuery.supportedModels());
+    const waitMs = claudeQuery.reinitialize ? yield* this.#gatewayListWaitMs(options.env) : 0;
+    this.#lateModelsWaitMs = waitMs;
+    if (waitMs === 0) return { models, late: null };
+    const late = Effect.sleep(waitMs).pipe(
+      Effect.andThen(read(async () => (await claudeQuery.reinitialize?.())?.models ?? [])),
+      Effect.flatMap((listed) =>
         Effect.sync(() => {
-          input.close();
-          claudeQuery.close();
+          if (listed.length === 0 || isDeepStrictEqual(listed, models)) return;
+          this.#lateModels = { models: listed, listedAt: Date.now() };
+          this.emit("notification", { method: CLAUDE_MODELS_LISTED, params: {} });
         }),
       ),
+      Effect.catch((error) =>
+        Effect.sync(() => queryLogger.warn("Claude did not list the models of its gateway.", { error: error.cause })),
+      ),
     );
-  }, Effect.scoped);
+    return { models, late };
+  });
 
   readonly startsWorkspaceSandbox = Effect.fn("ClaudeAgentClient.startsWorkspaceSandbox")(
     function* (this: ClaudeAgentClient): Effect.fn.Return<boolean, ProviderClientOperationError, Scope.Scope> {
