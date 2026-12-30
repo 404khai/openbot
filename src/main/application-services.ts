@@ -6480,6 +6480,11 @@ export async function createApplicationServices({
     spawnHost: () => spawnVoiceHost("voice-transcription-host.js", "OpenBot voice transcription"),
     openStreamSocket: openScribeSocket,
     defaultLanguages: () => [voiceLocale()],
+    autoInstall: {
+      enabled: () => !runsAsServer && voiceServerPreferences.get().server?.routes.dictation !== true,
+      suppressedPath: join(userDataPath, "tinyasr-auto-install-disabled"),
+      beforeStart: () => language.whenSettled(),
+    },
     modelFetch: voiceModelFetch,
   });
   voiceReady.resolve(voice);
@@ -6493,7 +6498,7 @@ export async function createApplicationServices({
     logger.warn("Could not remove the old voice model files.", toLogValue(error)),
   );
   const stopVoiceLanguage = language.subscribe(() => {
-    void Effect.runPromise(voice.refreshDefaultModelStatus());
+    void Effect.runPromise(voice.refreshDefaultModelStatus({ autoInstall: true }));
   });
   teardown.push(TEARDOWN_ORDER.voice, "voice transcription", () => {
     stopVoiceLanguage();
