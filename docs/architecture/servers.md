@@ -806,6 +806,17 @@ thread closes or another chat takes its place. During a reconnect the client has
 moment, and a member has no known chat access until the client reads the levels again; a thread call
 stays open then. The host checks the access for each request.
 
+In the main chat, the normal voice conversation reads the reply when the chat shows the request as done,
+before the finish check of the turn ends (`readShownAnswer`, #46256). The call goes back to listening when the
+turn ends. When the check sends the agent back to work, the first reply plays to its end and the next reply comes
+after it. The voice plays on in a new turn only when the queue row of the spoken message has that turn. Each other
+turn stops it, also a turn that the queue does not show, such as a late answer to a browser card. The turn events
+are not sufficient: a joined client gets `turn-completed` with no `continues`, and `turn-started` can come before
+the row. A turn that the queue does not show sends no queue update to a joined client. So there the voice waits
+0.3 seconds for the row, then reads the queue of the host and decides (`settleUnknownTurn`). A late card answer
+stops the voice at once. A side thread keeps its request open until the check ends, so the voice waits there. A
+dictated message outside a voice conversation also waits.
+
 ### Spoken replies
 
 The phone's own voice conversation sends each request through `spoken-message-v1`. The host adds a
