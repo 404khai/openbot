@@ -127,6 +127,7 @@ import {
   RESTART_STOPPED_WORK_NOTE,
   type StopNote,
   stoppedMediaNote,
+  stoppedSteersNote,
   unansweredPicturesNote,
 } from "./developer-instructions";
 import type { FailureContext, FailureSignal } from "./failure-signal";
@@ -1979,6 +1980,7 @@ export class TurnLifecycle {
         turnId,
         quietStop ? "completed" : "interrupted",
         turn,
+        [],
       ).pipe(
         Effect.catchCause((cause) =>
           reportOriginalFailure(cause, (failure) =>
@@ -4863,7 +4865,8 @@ export class TurnLifecycle {
           .filter(isString)
           .filter((messageId) => !this.#mailbox.getDelivery(messageId));
         if (followUps.length > 0) this.#hooks.channelFollowUpStopped(turnId, followUps);
-        yield* this.#completeTurn(agentId, threadId, turnId, status, running).pipe(
+        const stoppedSteers = getArray(turn, "stoppedSteers").filter(isString);
+        yield* this.#completeTurn(agentId, threadId, turnId, status, running, stoppedSteers).pipe(
           Effect.catchCause((cause) =>
             reportOriginalFailure(cause, (failure) =>
               this.#hooks.emitError("turn_completion_failed", failure, agentId),
@@ -4921,6 +4924,13 @@ export class TurnLifecycle {
         if (!threadId || !agentId || !turnId) return;
         yield* this.#requeueUnreadSteers(agentId, threadId, turnId, getArray(params, "unreadSteers").filter(isString));
         this.#hooks.scheduleDrain(agentId);
+        return;
+      }
+      case "openbot/stopped-steers": {
+        const turnId = getString(params, "turnId");
+        if (!threadId || !agentId || !turnId) return;
+        if (this.#hooks.endedByPerson(agentId, this.#taskForThread(agentId, threadId), turnId))
+          yield* this.#noteStoppedSteers(agentId, threadId, getArray(params, "stoppedSteers").filter(isString));
         return;
       }
       case "openbot/background-work": {
@@ -6262,7 +6272,8 @@ export class TurnLifecycle {
       threadId: string,
       turnId: string,
       status: string,
-      preRemovedRunning?: RunningTurn,
+      preRemovedRunning: RunningTurn | undefined,
+      stoppedSteers: readonly string[],
     ) {
       const lowMemoryStop = this.#providerExitTurns.get(turnId) ?? null;
       const providerExited = this.#providerExitTurns.delete(turnId);
@@ -6693,11 +6704,15 @@ export class TurnLifecycle {
         !transientRoutine &&
         deliveries.length > 0;
       const silentEnd = silentRetry || this.#openBotStops.get(turnId) === "stalled";
-      if (status !== "completed" && !refused && running && (silentEnd || stopReason === "user_stop"))
-        yield* this.#removeUnansweredPictures(running, turnId, deliveries, {
-          stoppedByUser: !silentEnd,
-          runsAgain: runsSilentAgain || runsAgainHere || failedOver,
-        });
+      const removedPictures =
+        status !== "completed" && !refused && running && (silentEnd || stopReason === "user_stop")
+          ? yield* this.#removeUnansweredPictures(running, turnId, deliveries, {
+              stoppedByUser: !silentEnd,
+              runsAgain: runsSilentAgain || runsAgainHere || failedOver,
+            })
+          : false;
+      if (stopReason === "user_stop" && !removedPictures)
+        yield* this.#noteStoppedSteers(agentId, threadId, stoppedSteers);
       const waitsForSignIn =
         status === "failed" &&
         failureCause === "authentication" &&
@@ -7816,7 +7831,7 @@ export class TurnLifecycle {
       else this.#hooks.scheduleDrain(agentId);
     },
     Effect.uninterruptible,
-    (completion, agentId, threadId, turnId, status, _preRemovedRunning) =>
+    (completion, agentId, threadId, turnId, status, _preRemovedRunning, _stoppedSteers) =>
       Effect.suspend(() => {
         if (this.#completingTurns.has(turnId) || this.#endedTurns.has(turnId)) return Effect.void;
         return completion.pipe(
@@ -8209,8 +8224,8 @@ export class TurnLifecycle {
     { stoppedByUser, runsAgain }: { stoppedByUser: boolean; runsAgain: boolean },
   ) {
     const prompt = start?.removablePrompt;
-    if (!prompt || produced || acted || userPictures(deliveries).length === 0) return;
-    if ((yield* this.#revertTurn(client, threadId, turnId)) === "kept") return;
+    if (!prompt || produced || acted || userPictures(deliveries).length === 0) return false;
+    if ((yield* this.#revertTurn(client, threadId, turnId)) === "kept") return false;
     const steered = deliveries.filter(({ delivery }) => !start.deliveryIds.includes(delivery.id));
     const note = runsAgain
       ? null
@@ -8225,6 +8240,32 @@ export class TurnLifecycle {
     const kept = this.#stopNotes.get(threadId);
     const notes = [prompt.stopNote, kept?.text, ...(runsAgain ? prompt.onceNotes : [])].filter(Boolean);
     if (notes.length > 0) this.#stopNotes.set(threadId, { ...kept, agentId, text: notes.join("\n") });
+    return true;
+  });
+
+  readonly #noteStoppedSteers = Effect.fn("TurnLifecycle.noteStoppedSteers")(function* (
+    this: TurnLifecycle,
+    agentId: string,
+    threadId: string,
+    deliveryIds: readonly string[],
+  ) {
+    if (deliveryIds.length === 0 || this.#conversation.isRoutineSession(threadId)) return;
+    const messages = deliveryIds.flatMap((deliveryId) => {
+      const context = this.#mailbox.getDelivery(deliveryId);
+      return context?.delivery.sender.kind === "user" && this.#mailbox.steeredIntoOtherWork(deliveryId)
+        ? [steeredMessageText(context)]
+        : [];
+    });
+    if (messages.length === 0) return;
+    yield* this.#hooks
+      .restoreHandoff(threadId, undefined, stoppedSteersNote(messages))
+      .pipe(
+        Effect.catch((error) =>
+          Effect.sync(() =>
+            logger.warn("Could not save a message that a stopped turn did not read.", { agentId, error: error.cause }),
+          ),
+        ),
+      );
   });
 
   #conversationPlace(agentId: string, threadId: string | null): ConversationPlace {

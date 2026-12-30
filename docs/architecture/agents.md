@@ -3087,7 +3087,14 @@ puts those deliveries back in the queue with `restoreUnsteered`, so they run in 
 the sender gets no "blocked" note (#15062). A channel steer sends a channel message id, not a
 delivery id, so this does not cover it. OpenCode can still give its kept copy to a later prompt, as
 it does after a manual resend; over ACP, OpenBot cannot take that copy back. `scripts/opencode-late-steer-e2e.ts` checks both orders
-of the race and that a read steer does not run again. When OpenBot runs a turn again by itself (a refused
+of the race and that a read steer does not run again. When a person stops the turn, Codex, Claude and the ACP agents
+with a steer request list the accepted steers that the turn did not read in `stoppedSteers`. Nothing runs them. The turn
+end saves the text and file paths of each message from a person with `restoreHandoff`, and the next message of the same
+chat or thread carries them once, also after a restart (#45712). A message that the agent runs as a typed command, such
+as `/compact`, goes without the note, and the message after it carries the note (`handoffOnlyHasStoppedSteers`). The note is not saved when the note of removed pictures
+has the text already. Antigravity, Devin and Pi do not report `stoppedSteers`.
+`scripts/claude-stop-queued-steer-e2e.ts` and `scripts/codex-lost-steer-e2e.ts` check this.
+When OpenBot runs a turn again by itself (a refused
 session, a refused sign-in token, a usage limit or a backup model), `requeueRefused` saves the turn that each message shared
 (`retriedTurn`), and `retriedMessagesToStartWith` starts those messages in one turn again. So a steered
 message does not wait behind the work that it corrects (#38377). A message that only waited keeps the usual start
@@ -3431,7 +3438,8 @@ commands. Claude Code answers its own commands, such as `/help`, without the mod
 A command that it marks as `builtin`, except `/compact`, thus stays in one text with the notes, and so
 does text such as `/status page is slow`. Claude Code also drops the notes when it runs `/compact`. The
 shown thread reports, the closed questions and the turn context blocks thus wait for the next
-message, and a pending history handoff keeps `/compact` as plain text. Other providers get one
+message, as does a handoff that has only the messages of a stopped turn. A pending history handoff keeps `/compact` as
+plain text. Other providers get one
 joined text. In the main chat of a Gemini agent, OpenBot compacts by itself for `/compact`
 ([providers](providers.md)). `scripts/claude-slash-command-e2e.ts` checks this with the real Claude Code program and
 a local fake API.
@@ -3455,7 +3463,8 @@ visible reply, the client holds the steer (`heldSteers`), so the reply is not cu
 with `priority: "now"` when Claude starts a thinking block or a tool call after the text, and with no
 priority when the step ends. A reply that continues after the output limit stays protected until its
 text continues or it starts a tool call. When the person stops the turn, the client drops a held steer,
-as it does with an unread steer, so Claude does not start a new turn after the stop. While a question, an elicitation, a write approval, or a browser
+as it does with an unread steer, so Claude does not start a new turn after the stop. The next message carries its text
+(`stoppedSteers`). While a question, an elicitation, a write approval, or a browser
 sign-in or secret card (`request_takeover`, `submit_secret`) waits for the person (`personRequests`),
 the client moves nothing: the open card stays the one that Claude waits for, and the steer arrives
 after the answer (#15776). A message from another agent or a routine that the busy-message mode steers
