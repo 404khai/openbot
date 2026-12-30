@@ -1495,6 +1495,21 @@ Folders. A move, a request with no path, a request that also names a file inside
 with no chat folder still get the card. A path inside an allowed folder that the profile denies, such
 as an excluded folder or a project settings folder, also still gets the card.
 
+macOS refuses a sandbox inside a sandbox, and the Swift compiler starts each macro plugin in a
+`sandbox-exec` of its own. So `confinedProcessContext` gives a confined process
+`XCODE_XCCONFIG_FILE`, which names `resources/agent-runtime/xcode/workspace-only.xcconfig`. Xcode
+applies `SWIFTC_DISABLE_SANDBOX` from that file to each target (#45262). A macro plugin then has the
+same limits as each other command of the agent: the profile of OpenBot limits where it can write, but
+not what it can read or its network access. A value that the user set stays. Xcode versions before 27
+ignore the setting. Swift package manifests start another sandbox, which this file does not turn off.
+Routine check scripts, and Claude and Codex, which start their own sandbox for each command, do not
+get the variable.
+
+`xcresulttool` unpacks each test result in `~/Library/Caches/com.apple.dt.Xcode/TestReport` and does
+not use `TMPDIR`, so `confineSpawnTarget` lets a process write in that one folder. It leaves the folder
+out when it is a link: a confined agent can replace the folder, and a link would open its target to
+writes at the next start.
+
 OpenCode 2.x keeps the MCP servers of a session for its directory after `session/close`, so the
 stdio servers that each chat and subagent started stayed until OpenCode stopped (#9254). OpenBot
 starts each stdio server itself (`mcp-stdio-relay.ts`) and gives OpenCode a Streamable HTTP URL on
