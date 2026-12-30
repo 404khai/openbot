@@ -80,6 +80,7 @@ import type {
   UpdateAgentInput,
 } from "@openbot/contracts/ipc";
 import {
+  type AgentApprovalPermissions,
   type AgentBackupModelChoice,
   type AgentMemorySource,
   type AgentPermissionLevel,
@@ -115,6 +116,7 @@ import {
   type UsageReading,
   usageReadingText,
   VAULT_CHANGE_ITEM_TYPE,
+  type WorkflowIdKind,
   withoutWorkflowBuilder,
   workspaceAccessEnforced,
 } from "@openbot/contracts/ipc";
@@ -221,6 +223,7 @@ import type { StoredStateFailure } from "../stored-state-effects";
 import { type VaultItems, vaultClosedText } from "../vault-items";
 import type { WorkflowMemberAccess } from "../workflows/workflow-access";
 import { WORKFLOW_ANSWER_TOOL } from "../workflows/workflow-answers";
+import { distinctName } from "../workflows/workflow-change-list";
 import {
   handleWorkflowAnswerTool,
   handleWorkflowTool,
@@ -2969,7 +2972,11 @@ export class OpenBotToolRouter {
     params: DynamicToolCallParams,
     senderAgentId: string,
     reason: string,
-    { command, subject }: { command?: string; subject?: string } = {},
+    {
+      command,
+      subject,
+      permissions,
+    }: { command?: string; subject?: string; permissions?: AgentApprovalPermissions } = {},
   ) {
     return this.#attention.awaitToolApproval(
       client,
@@ -2980,6 +2987,7 @@ export class OpenBotToolRouter {
         threadId: this.#conversation.publicThreadId(senderAgentId, params.threadId),
         turnId: params.turnId,
         command,
+        permissions,
         reason,
       }),
       { ownerOnly: true, callAgain: true, ...(subject === undefined ? {} : { subject }) },
@@ -4135,7 +4143,11 @@ export class OpenBotToolRouter {
       return openBotToolFailure(
         "The user stopped this work, so this turn cannot change, delete or run a workflow. Do not retry in this turn: ask the user to send a new message when they want to continue.",
       );
-    if (WORKFLOW_CHANGE_TOOL_NAMES.has(params.tool) && !workflowRequest)
+    const asksForEdit =
+      (params.tool === "edit_workflow" || params.tool === "read_workflow") &&
+      (workflowRequest ?? this.#workflowRequest(senderAgentId, params.turnId, executionThreadId)) === null &&
+      this.#canProposeWorkflowEdit(senderAgentId, params.turnId, executionThreadId);
+    if (WORKFLOW_CHANGE_TOOL_NAMES.has(params.tool) && !workflowRequest && !asksForEdit)
       return openBotToolFailure(
         "Only a person's message, in your OpenBot chat or a thread they opened, can change, delete or run a workflow. This turn did not start with one, and an answer to ask_user or ask_ui does not change that. Do not retry in this turn: ask the user to send the request there as a new message.",
       );
@@ -4176,6 +4188,27 @@ export class OpenBotToolRouter {
         },
         workflowRequest?.reportedRunIds,
         this.#email.workflowAccess(this.#emailContext(senderAgentId, params.turnId, params.threadId)),
+        asksForEdit
+          ? {
+              idName: (kind, id) => this.#workflowIdName(kind, id),
+              ask: ({ title, creates, changes, revision }) =>
+                this.#ownerApproval(
+                  client,
+                  request,
+                  params,
+                  senderAgentId,
+                  sourceText(creates ? "status.agent.workflowCreate" : "status.agent.workflowChange", { title }),
+                  {
+                    command: changes,
+                    subject: String(revision),
+                    permissions: { fileSystem: { read: [], write: [] }, network: false },
+                  },
+                ).pipe(
+                  Effect.map((decision) => decision === "accept"),
+                  toToolOperationFailed,
+                ),
+            }
+          : null,
       );
       if (workflowResult) return workflowResult;
     }
@@ -5325,6 +5358,33 @@ export class OpenBotToolRouter {
     const runs = this.#workflowTools?.().requestRuns(agentId, requestId) ?? [];
     if (stoppedByUser || runs.some(({ status }) => status === "stopping" || status === "stopped")) return "stopped";
     return { requestId, reportedRunIds };
+  }
+
+  #canProposeWorkflowEdit(agentId: string, turnId: string, threadId: string): boolean {
+    return (
+      !this.#messaging.store.linkForThread(threadId) &&
+      !this.#channels.store.channelForThread(threadId) &&
+      !this.#mailbox.turnServesExternalChat(agentId, turnId)
+    );
+  }
+
+  #workflowIdName(kind: WorkflowIdKind, id: string): string | undefined {
+    if (kind === "agent") return distinctName(this.#hooks.listAgents(), id);
+    if (kind === "channel")
+      return distinctName(
+        this.#channels.store
+          .listedIds()
+          .map((channelId) => ({ id: channelId, name: this.#channels.store.get(channelId).name })),
+        id,
+      );
+    if (kind === "connection")
+      return distinctName(
+        this.#messaging.store
+          .connections()
+          .map((connection) => ({ id: connection.connectionId, name: connection.workspaceName })),
+        id,
+      );
+    return undefined;
   }
 
   #studioWorkForPerson(agentId: string, turnId: string, threadId: string): boolean {
