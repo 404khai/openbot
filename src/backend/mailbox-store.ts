@@ -626,6 +626,7 @@ export class MailboxStore {
       }
     | undefined;
   #initialized = false;
+  readonly #requestRevisions = new Map<string, Map<string, number>>();
   readonly #changes = {
     messageIds: new Set<string>(),
     deliveryIds: new Set<string>(),
@@ -3342,6 +3343,57 @@ export class MailboxStore {
       if (sender?.kind === "agent") result.add(sender.agentId);
     }
     return [...result];
+  }
+
+  requestStatesFor(agentId: string): Map<string, string> {
+    const states = new Map<string, string>();
+    for (const [senderAgentId, revision] of this.#requestRevisions.get(agentId) ?? [])
+      states.set(senderAgentId, `${revision};`);
+    const messages = this.#messagesById();
+    const positions = this.#queuedPositions(agentId);
+    const holders = this.#requestHolders();
+    const add = (delivery: StoredDelivery): void => {
+      const message = messages.get(delivery.messageId);
+      if (message?.sender.kind !== "agent") return;
+      const status = this.outgoingRequestStatus(delivery, message.expectsReply !== false, holders);
+      const state = `${delivery.id}:${status}:${positions.get(delivery.id) ?? ""};`;
+      states.set(message.sender.agentId, (states.get(message.sender.agentId) ?? "") + state);
+    };
+    for (const delivery of this.#openDeliveriesOf(agentId)) add(delivery);
+    const prefix = `${agentId}:`;
+    for (const key of holders.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const requestId = key.slice(prefix.length);
+      for (const delivery of this.#deliveriesOfMessage(requestId))
+        if (
+          delivery.recipientAgentId === agentId &&
+          delivery.status === "completed" &&
+          this.heldByTask(agentId, requestId, undefined, holders)
+        )
+          add(delivery);
+    }
+    return states;
+  }
+
+  #noteChangedRequests(): void {
+    const changed = new Set([...this.#changes.deliveryIds].flatMap((id) => this.#deliveryById(id) ?? []));
+    for (const id of this.#changes.messageIds)
+      for (const delivery of this.#deliveriesOfMessage(id)) changed.add(delivery);
+    for (const delivery of changed) {
+      const sender = this.#messageById(delivery.messageId)?.sender;
+      if (sender?.kind === "agent") this.#noteChangedRequest(delivery.recipientAgentId, sender.agentId);
+    }
+  }
+
+  #noteChangedRequest(agentId: string, senderAgentId: string): void {
+    const revisions = this.#requestRevisions.get(agentId) ?? new Map<string, number>();
+    revisions.set(senderAgentId, (revisions.get(senderAgentId) ?? 0) + 1);
+    this.#requestRevisions.set(agentId, revisions);
+  }
+
+  threadChanged(agentId: string, taskId: string): void {
+    const starter = this.#threadStarter(taskId);
+    if (starter !== null) this.#noteChangedRequest(agentId, starter);
   }
 
   nextQueued(
@@ -6659,6 +6711,7 @@ export class MailboxStore {
   ): void {
     this.#keptConversationIndex = undefined;
     this.#stateGeneration += 1;
+    this.#noteChangedRequests();
     const ownsTransaction = !this.#database.connection.isTransaction;
     const wrote = replaceAll
       ? this.#database.replaceMailboxState(commandId, this.#state, eventType, fileDeletions)
