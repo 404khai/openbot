@@ -2535,6 +2535,14 @@ run opened counts for the main chat and for the thread of the routine, because t
 the main chat (#40604). This rule is only for the finish check: `AgentWaits.#requestChatOf` still decides
 where a wake goes. The check gets the note and the request of each open wait, so work that no wait covers
 continues.
+The request that opened the wait gets the finish check too, also in its later turns (`openedWait`, #45914). Before, an
+open wait stopped each continuation of that request, so an agent that opened a wait for a fallback run stopped with
+other work open. Only a "continue" verdict goes on here: with no verdict, or with no finish check, the request stays
+stopped with no stop line, also with an open plan step. A routine run, a turn that a wait woke, a teammate's reply, the
+second turn after an acknowledgement and the recovery after a failure still stop on an open wait. The result of
+`await_event` tells the agent to finish the other work first, and that this request needs no second wait but a later
+request needs its own. A routine run can close a wait in its own thread, and the chat is not told. With the text "the
+wait stays open", the agent opened no wait for the next request.
 The finish check does not know the active routines of the agent. Before, the agent said that a routine does the rest
 later, the check continued it again and again, and the chat showed the stop line while the routine did the work
 (#40479). So when the check wants to continue a request from a person, or an open plan step, and the agent has active

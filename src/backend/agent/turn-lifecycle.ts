@@ -856,6 +856,7 @@ export interface TurnHooks {
   isStopping(): boolean;
   newChatRequested(agentId: string): boolean;
   hasOpenWait(agentId: string, deliveryIds: readonly string[]): boolean;
+  openedWait(agentId: string, deliveryIds: readonly string[]): boolean;
   nextTurnWaits(client: AgentClient, externalThreadId: string, turnId: string): boolean;
   continuesWait(deliveryId: string): boolean;
   runsInWaitThread(deliveryId: string): boolean;
@@ -2167,6 +2168,7 @@ export class TurnLifecycle {
     turnId: string,
     deliveries: readonly DeliveryContext[],
     answer: string | undefined,
+    checksOwnWait = false,
   ): FinishCheckMode {
     if (deliveries.length === 0) return "no";
     if (deliveries.every(({ delivery }) => this.#mailbox.isReminderDelivery(delivery.id))) return "no";
@@ -2181,8 +2183,8 @@ export class TurnLifecycle {
       )
     )
       return "no";
-    if (!this.#mayContinue(agentId, taskId, turnId, deliveries)) return "no";
-    return waitsForUser(answer) ? "only" : "allowed";
+    if (this.#mayContinue(agentId, taskId, turnId, deliveries)) return waitsForUser(answer) ? "only" : "allowed";
+    return checksOwnWait && this.#mayContinue(agentId, taskId, turnId, deliveries, true) ? "only" : "no";
   }
 
   #onlyWelcomed(
@@ -2254,9 +2256,10 @@ export class TurnLifecycle {
     taskId: string | null,
     turnId: string,
     deliveries: readonly DeliveryContext[],
+    checksOwnWait = false,
   ): boolean {
     return (
-      this.#mayContinueNow(agentId, taskId, turnId, deliveries) &&
+      this.#mayContinueNow(agentId, taskId, turnId, deliveries, checksOwnWait) &&
       this.#mailbox.laneQueuedIds(agentId, taskId).length === 0
     );
   }
@@ -2282,16 +2285,20 @@ export class TurnLifecycle {
     taskId: string | null,
     turnId: string,
     deliveries: readonly DeliveryContext[],
+    checksOwnWait = false,
   ): boolean {
+    const deliveryIds = deliveries.map(({ delivery }) => delivery.id);
     return (
       !this.#hooks.turnStopped(agentId, taskId, turnId) &&
       !this.#routineRunStopped(deliveries) &&
-      !this.#hooks.hasOpenWait(
-        agentId,
-        deliveries.map(({ delivery }) => delivery.id),
-      ) &&
+      (!this.#hooks.hasOpenWait(agentId, deliveryIds) ||
+        (checksOwnWait && this.#checksOwnWait(agentId, taskId, deliveryIds))) &&
       !this.#attention.hasAttentionFor(agentId, taskId)
     );
+  }
+
+  #checksOwnWait(agentId: string, taskId: string | null, deliveryIds: readonly string[]): boolean {
+    return this.#hooks.openedWait(agentId, deliveryIds) && this.#hooks.openWaitsInChat(agentId, taskId).length > 0;
   }
 
   #acknowledgedRequest(
@@ -2589,7 +2596,7 @@ export class TurnLifecycle {
     const mayContinue = () =>
       !nextTurnWaits() &&
       this.#planContinuation.waitsForCheck(agentId, taskId) &&
-      this.#mayContinue(agentId, taskId, turnId, deliveries);
+      this.#mayContinue(agentId, taskId, turnId, deliveries, true);
     const aborted = Effect.sync(() => !mayContinue()).pipe(
       Effect.repeat({ until: (stop) => stop, schedule: Schedule.spaced(FINISH_CHECK_ABORT_POLL) }),
       Effect.as(null),
@@ -7218,7 +7225,7 @@ export class TurnLifecycle {
         this.#mayContinueRoutineRun(agentId, laneTaskId, turnId, deliveries) &&
         !(yield* this.#waitsOnOwnSubagent(agentId, threadId, running));
       const planMode: FinishCheckMode = mayContinueAlone
-        ? this.#planContinues(agentId, laneTaskId, turnId, deliveries, judgedAnswer)
+        ? this.#planContinues(agentId, laneTaskId, turnId, deliveries, judgedAnswer, true)
         : "no";
       const continueMode: FinishCheckMode =
         planMode !== "no" &&
@@ -7304,6 +7311,10 @@ export class TurnLifecycle {
                 nextStep: !awaitsEarlierRequest && (instructionsChange === null || finishCheck === "no"),
                 checkFirst: canCheckFinish && eventWaitOpen,
                 checkPlan: canCheckFinish && consideredAnswer !== undefined,
+                ownWait: this.#hooks.openedWait(
+                  agentId,
+                  deliveries.map(({ delivery }) => delivery.id),
+                ),
                 origin: origin?.delivery.id,
                 worked: toolSteps.length > 0,
                 evidence: toolSteps.map((step) =>
