@@ -1787,7 +1787,11 @@ export class BrowserHost {
   }
 
   #tabInUse(tab: BrowserHostTab): boolean {
-    return (this.#activeTabId === tab.id && this.#viewShown(tab.view)) || this.#tabBusy(tab);
+    return (
+      (this.#activeTabId === tab.id && this.#viewShown(tab.view)) ||
+      this.#tabBusy(tab) ||
+      this.#pageRequests.sendsFile(tab.contents.id, Date.now() - this.#idleTabFreezeMs)
+    );
   }
 
   #tabBusy(tab: BrowserHostTab): boolean {
