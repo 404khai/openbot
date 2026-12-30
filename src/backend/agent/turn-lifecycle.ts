@@ -746,6 +746,7 @@ export interface TurnHooks {
     sent: string | undefined,
     note: string | null,
   ): Effect.Effect<void, { readonly cause: unknown }>;
+  contextRemoved(externalThreadId: string): void;
   forgetKeptToolPromises(agentId: string, externalThreadId: string): void;
   keepRefusedSound(agentId: string, externalThreadId: string): void;
   forgetRefusedInput(agentId: string, externalThreadId: string): void;
@@ -6485,7 +6486,12 @@ export class TurnLifecycle {
         ? yield* this.#dropSafetyBlockedTurn(
             block,
             agentId,
-            running?.acted === false && !running.carriedHistory && !block.inCompaction ? running.client : null,
+            running &&
+              (!running.acted || (block.provider === "claude" && !running.compacted)) &&
+              !running.carriedHistory &&
+              !block.inCompaction
+              ? running.client
+              : null,
             threadId,
             turnId,
             reportedError ?? "",
@@ -8301,6 +8307,7 @@ export class TurnLifecycle {
     reason: string,
   ) {
     const dropped = client !== null && (yield* this.#revertTurn(client, threadId, turnId)) === "removed";
+    if (dropped && block.provider === "claude") this.#hooks.contextRemoved(threadId);
     return safetyBlockText(block, reason, dropped, this.#conversationPlace(agentId, threadId));
   });
 

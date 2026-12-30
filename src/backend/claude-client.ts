@@ -57,7 +57,7 @@ import { z } from "zod";
 import { UsageReadFailed } from "./agent/account-usage";
 import { advertisedZodShape } from "./agent/advertised-json-schema";
 import { CREDIT_MEDIA_TOOL_NAMES } from "./agent/credit-media-tools";
-import { BASH_STEER_NOTE, isTurnContextBlock } from "./agent/developer-instructions";
+import { BASH_STEER_NOTE, isTurnContextBlock, REFUSED_WORK_NOTE } from "./agent/developer-instructions";
 import { fileChangeTarget } from "./agent/file-change-targets";
 import { backgroundTaskLanguageReminder, USER_LANGUAGE_LINE } from "./agent/openbot-personality";
 import {
@@ -608,7 +608,9 @@ interface ActiveTurn {
   hostRequests: number;
   personRequests: number;
   stopRequested: boolean;
+  refused: boolean;
   refusedPrompt: string | null;
+  workRemovedBefore: boolean;
   clearedConversation: boolean;
 }
 
@@ -708,7 +710,7 @@ interface ThreadRuntime {
   settingsFile: ClaudeQueryFile | null;
   closeMcpRelays: Effect.Effect<void>;
   stderr: ClaudeStderrTail;
-  refusedTurn: { turnId: string; promptUuid: string } | null;
+  refusedTurn: { turnId: string; promptUuid: string; hadWork: boolean } | null;
   lastCompletedTurnId: string | null;
   verifyingDrop: boolean;
   mcpRecovery: ClaudeMcpRecovery | null;
@@ -1979,6 +1981,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     this.#sandboxlessThreads.delete(threadId);
     if (!resumes) {
       this.#turnContext.forget(threadId);
+      yield* this.#forgetRemovedWork(threadId);
       this.#takenPrompts.delete(threadId);
       this.#cacheTtls.delete(threadId);
       this.#contextBaselines.delete(threadId);
@@ -2925,7 +2928,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   ): Effect.fn.Return<void, ProviderClientOperationError> {
     const drop = yield* this.#readTurnDrop(threadId);
     if (drop && (yield* this.#startDroppingThread(threadId, config, drop))) return;
-    if (drop) yield* this.#forgetTurnDrop(threadId);
+    if (drop) {
+      yield* this.#forgetTurnDrop(threadId);
+      yield* this.#forgetRemovedWork(threadId);
+    }
     yield* this.#startThread(threadId, config, true);
   });
 
@@ -2978,6 +2984,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       refused.promptUuid,
       this.#historyOptions,
     ).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (anchor !== null && refused.hadWork) yield* this.#saveRemovedWork(threadId);
     if (anchor !== null)
       yield* this.#saveTurnDrop(threadId, { resumeSessionAt: anchor, resumeDropsTurn: refused.promptUuid });
     yield* this.#threads.wake(threadId).pipe(toProviderClientOperationError);
@@ -2989,11 +2996,47 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
             : "Claude did not accept the drop of the refused message.",
         ),
       );
+    yield* this.discardPreparedCompaction(threadId);
     this.#turnContext.resend(threadId);
+    this.#turnContext.forgetUserLanguage(threadId);
   });
 
   #turnDropFile(threadId: string): string | null {
     return this.#stateDirectory ? join(this.#stateDirectory, "claude-turn-drops", `${threadId}.json`) : null;
+  }
+
+  #removedWorkFile(threadId: string): string | null {
+    return this.#stateDirectory ? join(this.#stateDirectory, "claude-turn-drops", `${threadId}.removed-work`) : null;
+  }
+
+  #workRemoved(threadId: string): boolean {
+    const file = this.#removedWorkFile(threadId);
+    return file !== null && existsSync(file);
+  }
+
+  readonly #saveRemovedWork = Effect.fn("ClaudeAgentClient.saveRemovedWork")(function* (
+    this: ClaudeAgentClient,
+    threadId: string,
+  ) {
+    const file = this.#removedWorkFile(threadId);
+    if (!file) return;
+    yield* providerCall(async () => {
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      await writeFile(file, "", { mode: 0o600 });
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() =>
+          queryLogger.warn("OpenBot could not save the note about removed Claude work.", {
+            error: redactText(String(error)),
+          }),
+        ),
+      ),
+    );
+  });
+
+  #forgetRemovedWork(threadId: string) {
+    const file = this.#removedWorkFile(threadId);
+    return file ? providerCall(() => rm(file, { force: true })).pipe(Effect.ignore) : Effect.void;
   }
 
   readonly #saveTurnDrop = Effect.fn("ClaudeAgentClient.saveTurnDrop")(function* (
@@ -4108,7 +4151,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (lost) this.#lostWork.delete(threadId);
     const stopped = dropsNotes ? [] : (untoldBackgroundStops.get(threadId) ?? []);
     if (stopped.length > 0) untoldBackgroundStops.delete(threadId);
+    turn.workRemovedBefore = !dropsNotes && this.#workRemoved(threadId);
     const context = [
+      ...(turn.workRemovedBefore ? [REFUSED_WORK_NOTE] : []),
       ...(lost ? [lostBackgroundWorkNote(lost.work.tasks)] : []),
       ...stopped.map(({ cause, tasks }) => lostBackgroundWorkNote(tasks, cause)),
       ...this.#turnContext.take(threadId, params, dropsNotes),
@@ -4135,6 +4180,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     turn.messageIds.add(turnId);
     runtime.input.push(message);
     yield* this.#forgetTurnDrop(threadId);
+    if (turn.workRemovedBefore) yield* this.#forgetRemovedWork(threadId);
     return { turn: { id: turnId, status: "inProgress" } };
   });
 
@@ -4289,7 +4335,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     if (!preparation?.ready || !copyId || !copyFile || !copy || !cut) return null;
     const runtime = this.#threads.get(threadId);
     const config = runtime?.config ?? this.#threads.released(threadId);
-    if (!config || this.#lostWork.has(threadId) || untoldBackgroundStops.has(threadId)) {
+    if (!config || this.#lostWork.has(threadId) || untoldBackgroundStops.has(threadId) || this.#workRemoved(threadId)) {
       this.#logUnusedCopy(threadId, preparation, "Claude must first hear about work that stopped.");
       return null;
     }
@@ -4645,7 +4691,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       hostRequests: 0,
       personRequests: 0,
       stopRequested: false,
+      refused: false,
       refusedPrompt: null,
+      workRemovedBefore: false,
       clearedConversation: false,
     };
     const continues =
@@ -5079,8 +5127,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       return;
     }
     if (message.type === "system" && message.subtype === "model_refusal_no_fallback") {
-      if (runtime.activeTurn && isString(message.refused_user_message_uuid))
-        runtime.activeTurn.refusedPrompt = message.refused_user_message_uuid;
+      if (runtime.activeTurn) {
+        runtime.activeTurn.refused = true;
+        if (isString(message.refused_user_message_uuid))
+          runtime.activeTurn.refusedPrompt = message.refused_user_message_uuid;
+      }
       return;
     }
     if (apiRetry) {
@@ -6148,8 +6199,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       },
     });
     runtime.refusedTurn =
-      status === "failed" && turn.refusedPrompt && !turn.ranTools
-        ? { turnId: turn.id, promptUuid: turn.refusedPrompt }
+      status === "failed" && turn.refusedPrompt
+        ? { turnId: turn.id, promptUuid: turn.refusedPrompt, hadWork: turn.ranTools || turn.workRemovedBefore }
         : null;
     if (status === "failed" && error) {
       const blocked = CLAUDE_CLOUDFLARE_BLOCK.test(String(error));
@@ -6228,12 +6279,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
                       ? { causeCode: turn.stalled === "connection" ? "network" : "stalled" }
                       : crashed
                         ? { causeCode: "provider_exited" }
-                        : turn.refusedPrompt
+                        : turn.refused
                           ? { causeCode: "content_blocked" }
                           : {}),
           ...(credentialRefusal ? { credentialRefusal } : {}),
           ...(credentialReplaced ? { credentialReplaced } : {}),
-          ...(turn.refusedPrompt ? { contentBlocked: true } : {}),
+          ...(turn.refused ? { contentBlocked: true } : {}),
           ...(turn.stalled === "connection" ? { stoppedBy: "openbot" } : {}),
           ...(turn.retrying && turn.retryAttempts > 0 ? { retryAttempts: turn.retryAttempts } : {}),
         },
