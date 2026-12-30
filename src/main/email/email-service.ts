@@ -65,6 +65,7 @@ import {
 import { sourceText } from "@openbot/i18n/source";
 import { redactBeforeSend, redactPostText, registerSecretValue } from "@openbot/logging";
 import { Deferred, Effect, Exit, Fiber, Result, Scope, Semaphore } from "effect";
+import { startsAsHtmlPage } from "../../backend/mail-text";
 import type { EmailAccountEntry, StoredEmailAccount } from "./email-account-store";
 import { canSignIn, EmailAccountStore } from "./email-account-store";
 import { findAliases } from "./email-aliases";
@@ -521,7 +522,8 @@ export function createEmailService(options: EmailServiceOptions): EmailService {
       const uidValidity = version?.split(":")[0];
       if (!uidValidity || !accounts.get(input.accountId)) continue;
       const box = validityKey(input, uidValidity);
-      for (const message of page.messages) listings.set(messageKey(box, message.uid), withoutFlags(message));
+      for (const message of page.messages)
+        if (!startsAsHtmlPage(message.preview)) listings.set(messageKey(box, message.uid), withoutFlags(message));
     }
   }
 

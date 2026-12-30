@@ -363,7 +363,8 @@ or on the joined server, also while the Email page is closed.
   mailbox is removed, and when the app stops. At start, these values show at once and are stale: the
   first sync loads the folders whose version changed, and all pages when the server has no
   `CONDSTORE`. The messages of the saved pages also fill the message cache, so this sync gets only
-  the UIDs and flags of a message that it knows, not its headers and preview again. A file that
+  the UIDs and flags of a message that it knows, not its headers and preview again. A saved message
+  whose preview is HTML code does not fill the cache, so its preview loads again. A file that
   cannot be decrypted or decoded is not used. Without secret storage, or
   when Email is off, there is no file.
 
@@ -619,6 +620,20 @@ their client sees.
   `isTextTruncated`, which stays false when the text is complete.
   When a thread is larger than one WebRTC frame, the host first removes `html` and `inline` from the
   oldest messages, and then removes messages. Such a message shows its plain text.
+- Some senders put an HTML page in the `text/plain` part, or give no content type. The plain text is
+  a page (`htmlOfPlainPage` in `src/backend/mail-text.ts`) when it starts with `<!doctype html`,
+  `<html`, `<head` or `<body` (after spaces, comments and an XML declaration), has the next tag
+  directly after that, has a closing `</html>` or `</body>`, does not open again before that, leaves
+  no tag, comment, script, style or similar element open, holds no `<name@host>` address, and gives
+  words. When text follows the page, the page must also close each element that the clients or
+  `htmlToText` remove with its content, such as a button, a video or a head (`hidesTextAfter`).
+  Without this rule, the text after the page is hidden. The host then reads the message as an HTML
+  mail: `text` has the words of the page and the words and lines of the text after it. When the
+  `text/html` part of each `multipart/alternative` has words, the host uses the HTML of the message
+  instead, also when the page is not closed. When a later part has HTML of its own, only `text`
+  changes, and `html` stays the HTML of the message, so that its links and pictures stay. A sentence
+  or a piece of code that is not a full page does not change. The list preview uses the same rule on
+  the first 16 KB. A draft keeps its text, because the composer edits it.
 - Desktop, web and mobile clean the HTML again with `packages/brand/src/email-html.ts`. This removes
   scripts, frames, forms, embedded objects, SVG, `meta`, `base` and `link`, all `on*` attributes, and
   each link that is not `http`, `https` or `mailto`. The text and pictures in a form stay. An `img` with
@@ -1046,7 +1061,8 @@ The answers go through `redactMcpForAgent`, and the subject and text of a sent m
   Team API route. It writes `.openbot-build/email-microsoft-sign-in-e2e/report.json`.
 - `scripts/email-move-e2e.ts` moves mail on a local IMAP server: old message numbers, a server that
   ignores a move or does not confirm it, mail that arrived after the folder was opened, and the undo
-  of an archive from All Mail. It writes `.openbot-build/email-move-e2e/report.json`.
+  of an archive from All Mail. It also reads mail that has an HTML page in its plain text part. It
+  writes `.openbot-build/email-move-e2e/report.json`.
 - `scripts/email-draft-formatting-e2e.ts` saves drafts on a local IMAP server: a draft with
   formatting stays in Drafts after a save, and a draft with plain HTML or text only is replaced. It
   also checks which drafts the desktop and the phone let the user change, a received email with HTML
