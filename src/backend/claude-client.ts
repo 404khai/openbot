@@ -177,6 +177,7 @@ import {
   readClaudeSavedKeySignIn,
   readClaudeStoredSignIn,
 } from "./claude-stored-sign-in";
+import { ClaudeTaskNoticeFilter, withoutClaudeTaskNotices } from "./claude-task-notice";
 import { claudeTeammateSendHook, type OpenBotAgentNames } from "./claude-teammate-send";
 import { openClaudeUsageLog } from "./claude-usage-log";
 import {
@@ -521,6 +522,7 @@ interface ActiveTurn {
   lastNarration: { id: string; text: string } | null;
   narrationCount: number;
   speaks: boolean;
+  spokenNotices: ClaudeTaskNoticeFilter;
   thinkingBoundary: boolean;
   continuesCutReply: boolean;
   origins: readonly string[];
@@ -673,7 +675,12 @@ interface ThreadRuntime {
   modelChanges: Semaphore.Semaphore;
   nextModel: { model: string; effort: string } | null;
   modelUnconfirmed: boolean;
-  streamMessage: { id: string | null; sendsUpdates: boolean; thinkingBlocks: Map<number, string> };
+  streamMessage: {
+    id: string | null;
+    sendsUpdates: boolean;
+    thinkingBlocks: Map<number, string>;
+    answerNotices: ClaudeTaskNoticeFilter;
+  };
   mcpConfigFile: ClaudeQueryFile | null;
   settingsFile: ClaudeQueryFile | null;
   closeMcpRelays: Effect.Effect<void>;
@@ -864,7 +871,13 @@ const LOST_TASK_LABEL_LENGTH = 160;
 const STOPPED_WORK_LINES = 20;
 
 function finalReplyText({ text, joinedReply }: Pick<ActiveTurn, "text" | "joinedReply">): string {
-  return joinedReply !== null && isQuietLine(text.slice(joinedReply.length)) ? joinedReply : text;
+  return joinedReply !== null && isQuietLine(withoutClaudeTaskNotices(text.slice(joinedReply.length)))
+    ? joinedReply
+    : text;
+}
+
+function shownReplyText({ config }: Pick<ThreadRuntime, "config">, text: string): string {
+  return config.outputSchema ? text : withoutClaudeTaskNotices(text);
 }
 
 function claudeBackgroundTask(task: unknown): ClaudeBackgroundTask[] {
@@ -3335,7 +3348,12 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       modelChanges: Semaphore.makeUnsafe(1),
       nextModel: null,
       modelUnconfirmed: false,
-      streamMessage: { id: null, sendsUpdates: false, thinkingBlocks: new Map<number, string>() },
+      streamMessage: {
+        id: null,
+        sendsUpdates: false,
+        thinkingBlocks: new Map<number, string>(),
+        answerNotices: new ClaudeTaskNoticeFilter(),
+      },
       mcpConfigFile,
       settingsFile,
       closeMcpRelays,
@@ -4442,6 +4460,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       lastNarration: null,
       narrationCount: 0,
       speaks: false,
+      spokenNotices: new ClaudeTaskNoticeFilter(),
       thinkingBoundary: false,
       continuesCutReply: false,
       origins: runtime.endedTaskTurns.filter(isString),
@@ -5078,6 +5097,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           sendsUpdates:
             !runtime.showsReasoning && CLAUDE_THINKING_UPDATE_MODELS.test(getString(event.message, "model") ?? ""),
           thinkingBlocks: new Map<number, string>(),
+          answerNotices: new ClaudeTaskNoticeFilter(),
         };
         this.#startModelStep(runtime, "working");
         if (!runtime.config.persistSession)
@@ -5122,6 +5142,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         }
       } else if (event.type === "content_block_stop") {
         if (runtime.activeTurn) runtime.activeTurn.writesToolInput = false;
+        if (runtime.config.streamAnswer)
+          this.#emitUnfinishedAnswer(runtime, event.index, runtime.streamMessage.answerNotices.push("", true));
       } else if (event.type === "content_block_delta" && isRecord(delta)) {
         if (delta.type === "text_delta" && isString(delta.text)) {
           const turn = this.#outputTurn(runtime);
@@ -5131,7 +5153,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           if (delta.text) this.#separateEndedReply(runtime);
           this.#bufferText(runtime, delta.text);
           if (runtime.config.streamAnswer && !runtime.config.outputSchema)
-            this.#emitUnfinishedAnswer(runtime, event.index, delta.text);
+            this.#emitUnfinishedAnswer(
+              runtime,
+              event.index,
+              runtime.streamMessage.answerNotices.push(delta.text, false),
+            );
         } else if (delta.type === "thinking_delta" && isString(delta.thinking)) {
           const turn = this.#outputTurn(runtime);
           if (turn.modelStep === "idle") turn.modelStep = "working";
@@ -5208,7 +5234,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
         }
       }
       if (text) {
-        turn.stepNeedsAnswer = false;
+        if (shownReplyText(runtime, text)) turn.stepNeedsAnswer = false;
         turn.assistantMessages.set(message.uuid, text);
         this.#reconcileText(runtime, [...turn.assistantMessages.values()].join(""));
       }
@@ -5788,9 +5814,11 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
 
   #speakText(runtime: ThreadRuntime, turn: ActiveTurn, delta: string, ended: boolean): void {
     if (!turn.speaks) return;
+    const spoken = turn.spokenNotices.push(delta, ended);
+    if (!spoken && !ended) return;
     this.emit("notification", {
       method: SPOKEN_TEXT_METHOD,
-      params: { threadId: runtime.id, turnId: turn.id, part: turn.narrationCount, delta, ended },
+      params: { threadId: runtime.id, turnId: turn.id, part: turn.narrationCount, delta: spoken, ended },
     });
   }
 
@@ -5819,16 +5847,19 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const heldBack = turn.text.length > 0 && completeText.endsWith(turn.text) ? turn.text.length : 0;
     const corrected = completeText.slice(prefix.length, completeText.length - heldBack);
     if (!corrected || corrected === last.text) return;
+    const shownBefore = shownReplyText(runtime, last.text);
     last.text = corrected;
     turn.publishedText = `${prefix}${corrected}`;
     turn.text = completeText.slice(prefix.length + corrected.length);
     turn.seenText = completeText;
+    const text = shownReplyText(runtime, corrected);
+    if (!text && !shownBefore) return;
     this.emit("notification", {
       method: "item/completed",
       params: {
         threadId: runtime.id,
         turnId: turn.id,
-        item: { id: last.id, type: "agentMessage", phase: "commentary", text: corrected },
+        item: { id: last.id, type: "agentMessage", phase: "commentary", text },
       },
     });
   }
@@ -5910,12 +5941,14 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
 
   #emitNarration(runtime: ThreadRuntime, turn: ActiveTurn, text: string, id: string, shownByTool = false): void {
     turn.narrationCount += 1;
+    const shown = shownReplyText(runtime, text);
+    if (!shown) return;
     this.emit("notification", {
       method: "item/completed",
       params: {
         threadId: runtime.id,
         turnId: turn.id,
-        item: { id, type: "agentMessage", phase: "commentary", text, ...(shownByTool ? { shownByTool } : {}) },
+        item: { id, type: "agentMessage", phase: "commentary", text: shown, ...(shownByTool ? { shownByTool } : {}) },
       },
     });
   }
@@ -5961,12 +5994,15 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
       });
     }
     this.#speakText(runtime, turn, "", true);
+    const reply = shownReplyText(runtime, finalReplyText(turn));
+    const tookMessage = turn.messageIds.size > 0 || turn.followUpSteers.size > 0;
+    const onlyNotice = turn.unprompted && !tookMessage && status === "completed" && !reply && turn.text.trim() !== "";
     this.emit("notification", {
       method: "item/completed",
       params: {
         threadId: runtime.id,
         turnId: turn.id,
-        item: { id: turn.itemId, type: "agentMessage", text: finalReplyText(turn) },
+        item: { id: turn.itemId, type: "agentMessage", text: onlyNotice ? CLAUDE_NO_RESPONSE_TEXT : reply },
       },
     });
     runtime.refusedTurn =
