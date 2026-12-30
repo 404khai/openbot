@@ -154,7 +154,7 @@ function VoiceConversationPane(pill: VoicePillPresence) {
   const controller = useConversationController();
   const { props, channel } = useConversationViewScope();
   const { chat } = untrack(() => pill);
-  const running = untrack(() => controller.voiceSessions.running(chat));
+  const running = untrack(() => controller.voiceSessions.running(chat)) ?? (chat.newThread ? "transcribed" : null);
   if (channel)
     return <VoiceConversation chat={chat} kind={running ?? "transcribed"} open={pill.open} onClosed={pill.onClosed} />;
   const ports: LivePorts = untrack(() => ({ codex: props.runtime?.liveVoice, gemini: props.runtime?.geminiLive }));
