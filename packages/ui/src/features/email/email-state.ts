@@ -620,6 +620,7 @@ export function createEmailView(
     tags,
     tagsOf,
     account,
+    scope,
     scopeAccount,
     scopeAccounts,
     allInboxes,
