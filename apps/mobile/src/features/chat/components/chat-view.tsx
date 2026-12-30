@@ -391,8 +391,10 @@ export function ChatView({
     "accent-foreground",
   ]);
   const [replyTarget, setReplyTarget] = useState<ChatBubbleMessage | null>(null);
-  const [selection, setSelection] = useState<{ message: ChatBubbleMessage; selected: string } | null>(null);
-  const selectionQuote = selection ? selection.selected.trim() || markdownPlainText(selection.message.body) : "";
+  const [selection, setSelection] = useState<{ message: ChatBubbleMessage; shown: string; selected: string } | null>(
+    null,
+  );
+  const selectionQuote = selection ? selection.selected.trim() || markdownPlainText(selection.shown) : "";
   const [replyFocusVersion, setReplyFocusVersion] = useState(0);
   const draftChat = useMemo(
     () => ({ kind: target.kind, serverId: target.serverId, id: target.id }),
@@ -1309,9 +1311,9 @@ export function ChatView({
         : undefined,
     [stillWorkingMessageIds, messageAliases],
   );
-  const selectText = useCallback((message: ChatBubbleMessage) => {
+  const selectText = useCallback((message: ChatBubbleMessage, shown: string) => {
     Keyboard.dismiss();
-    setSelection((current) => (current?.message.id === message.id ? null : { message, selected: "" }));
+    setSelection((current) => (current?.message.id === message.id ? null : { message, shown, selected: "" }));
   }, []);
   const changeSelection = useCallback(
     (selected: string) =>
