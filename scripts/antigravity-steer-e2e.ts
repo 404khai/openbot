@@ -64,6 +64,7 @@ interface Report {
   wrongTurn?: { refused: string; prompts: number };
   afterTurn?: { refused: string; prompts: number };
   waitingOnUser?: { refused: string; prompts: number; reply: string; status: string | null };
+  processExit?: { unread: string[]; duringAnswer: string[]; read: string[] };
   refusedByCli?: { refused: string; cliRefusals: number; reply: string; status: string | null };
   oldCli?: { refused: string; prompts: number; status: string | null };
   heldWork?: { status: string | null; releasable: boolean | undefined; closedSessions: number; daemonRuns: boolean };
@@ -287,7 +288,40 @@ async function checkCommandProgress() {
   report.commandProgress = { waitMs: change.overwrite.WaitMsBeforeAsync, events, oldCliUnchanged: true };
 }
 
+async function steersUnreadAtExit(name: string, prompt: string, text: string): Promise<string[]> {
+  const { client, log } = await open(name, {});
+  client.start();
+  const thread = await startThread(client, { cwd: root });
+  const unread: string[] = [];
+  let answered: () => void = () => undefined;
+  const answer = new Promise<void>((done) => {
+    answered = done;
+  });
+  client.on("notification", ({ method, params }) => {
+    if (getString(params, "threadId") !== thread) return;
+    if (method === "item/agentMessage/delta") answered();
+    const reported = method === "turn/completed" ? getRecord(params, "turn") : params;
+    if (isRecord(reported) && Array.isArray(reported.unreadSteers)) unread.push(...reported.unreadSteers.map(String));
+  });
+  const turn = await startTurn(client, thread, log, prompt);
+  assert.equal(await steer(client, thread, turn.id, text), turn.id);
+  if (text === "report both") await answer;
+  if (text === "shorter") await new Promise((done) => setTimeout(done, 400));
+  process.kill(await sessionPid(log, prompt, 0), "SIGKILL");
+  assert.equal((await turn.done).status, "failed");
+  return unread;
+}
+
 try {
+  const [unreadAtExit, duringAnswer, readAtExit] = await Promise.all([
+    steersUnreadAtExit("exit-unread", "work", "more context"),
+    steersUnreadAtExit("exit-during-answer", "long report", "shorter"),
+    steersUnreadAtExit("exit-read", "parallel work", "report both"),
+  ]);
+  report.processExit = { unread: unreadAtExit, duringAnswer, read: readAtExit };
+  assert.deepEqual(duringAnswer, ["delivery-shorter"], "Text of the earlier answer is not an answer to the message.");
+  assert.deepEqual(unreadAtExit, ["delivery-more context"], "A message with no answer at the exit must run again.");
+  assert.deepEqual(readAtExit, [], "A message that Gemini answered must not run again.");
   await checkCommandProgress();
   const firstUpdateRelease = join(root, "native-release", "first-update");
   const afterSteerRelease = join(root, "native-release", "after-steer");
