@@ -9037,6 +9037,106 @@ try {
       },
     );
 
+  await check("the finish check gets the text of a card that the user read, without typed answers", async () => {
+    await runCauseEffect(current.service.stop());
+    current.database.close();
+    current = openService(join(root, "draft-card-user-data"));
+    await runCauseEffect(current.service.initialize());
+    const agent = await createAgent("DraftCard");
+    const release = join(root, "draft-card-release");
+    const typed = "Typed answer 45249";
+    const draft = `Hello, we accept January 4. ${"Please confirm the time. ".repeat(100)}Kind regards`;
+    const confirm = (title: string, preview: string): UiBlockSpec => ({
+      type: "confirm",
+      title,
+      preview,
+      actions: [
+        { id: "send", label: "Send" },
+        { id: "keep", label: "Keep draft" },
+      ],
+    });
+    const menu: UiBlockSpec = {
+      type: "confirm",
+      title: "Book the delivery?",
+      fields: [{ select: "day", label: "Day", options: ["Monday", "Friday"] }],
+      actions: [{ id: "book", label: "Book" }],
+    };
+    const questions = [
+      { id: "tone", header: "Tone", question: "Which tone fits the note?" },
+      { id: "length", header: "Length", question: "How long is it?" },
+    ];
+    const skippedQuestions = [{ id: "color", header: "Color", question: "Which color fits?" }];
+    const secretQuestions = [{ id: "pin", header: "PIN", question: "Which private PIN opens it?", isSecret: true }];
+    const id = await send(
+      agent.id,
+      `Prepare the supplier reply. ${plan({
+        steps: [],
+        calls: [
+          { tool: "ask_ui", arguments: { block: confirm("Keep the first reply?", `First draft. ${ROUTINE_TOKEN}`) } },
+          { tool: "ask_user", arguments: { questions } },
+          { tool: "ask_user", arguments: { questions: secretQuestions } },
+          { tool: "ask_ui", arguments: { block: menu } },
+          { tool: "ask_user", arguments: { questions: skippedQuestions } },
+          { tool: "ask_ui", arguments: { block: confirm("Send this reply?", draft) } },
+        ],
+        takesSteer: true,
+        holdUntil: release,
+        commands: ["read mail"],
+        answer: "You take over. I sent nothing.",
+      })}`,
+    );
+    const prompt = () =>
+      waitFor("the card", () => current.service.pendingPrompts().find((pending) => pending.agentId === agent.id));
+    const replies: Record<string, string[]>[] = [
+      { action: ["Keep draft"] },
+      { tone: [typed], length: [] },
+      { pin: ["4711-45249"] },
+      {},
+      { color: [] },
+    ];
+    for (const answers of replies) {
+      const { requestId } = await prompt();
+      await runCauseEffect(current.service.respondToPrompt({ requestId, answers }));
+    }
+    await prompt();
+    const takeover = await send(agent.id, "I will write to them myself.");
+    await waitFor("the message to join the turn", () =>
+      loggedEntries<{ method: string; text: string }>("steer").some((entry) =>
+        entry.text.includes("write to them myself"),
+      ),
+    );
+    await writeFile(release, "");
+    assert.equal(await settled(id), "completed");
+    assert.equal(await settled(takeover), "completed");
+    const ran = loggedChecks().filter((entry) => entry.text.includes("Prepare the supplier reply."));
+    assert.equal(ran.length, 1);
+    const text = ran[0]?.text ?? "";
+    const shown = [...text.matchAll(/<shown-message>\n([\s\S]*?)\n<\/shown-message>/g)].map((match) => match[1]);
+    assert.equal(shown.length, 5);
+    const buttons = 'Card with the buttons "Send", "Keep draft".';
+    assert.ok(
+      shown[0]?.startsWith(`${buttons} The user answered it: "Keep draft".\n\nKeep the first reply?\n\nFirst draft.`),
+      shown[0],
+    );
+    assert.ok(!text.includes(ROUTINE_TOKEN), "The check gets no key from a card.");
+    assert.deepEqual(shown.slice(1), [
+      'Question to the user. The user answered a part of it and skipped "Length".\n\nWhich tone fits the note?\n\nHow long is it?',
+      'Card with the buttons "Book". The user closed it without an answer.\n\nBook the delivery?\n\nDay (options): Monday, Friday',
+      "Question to the user. The user closed it without an answer.\n\nWhich color fits?",
+      `${buttons} The user closed it with a new message.\n\nSend this reply?\n\n${draft}`,
+    ]);
+    const skipped = /<skipped-forms>\n([\s\S]*?)\n<\/skipped-forms>/.exec(text)?.[1];
+    assert.equal(
+      skipped,
+      '- question "Length"\n- card "Book the delivery?"\n- question "Color"',
+      "Only what the user skipped is dismissed.",
+    );
+    const answered = /<completed-forms>[\s\S]*<\/completed-forms>/.exec(text)?.[0] ?? "";
+    assert.ok(!shown.join().includes(typed) && !answered.includes(typed), "The check gets no typed answer.");
+    await runCauseEffect(current.service.deleteAgent(agent.id));
+    return { shown: shown.length };
+  });
+
   report.passed = true;
 } catch (error) {
   report.error = error instanceof Error ? (error.stack ?? error.message) : String(error);

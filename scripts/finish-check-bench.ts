@@ -675,6 +675,27 @@ const PRICE_OPTIONS =
 const PRICE_DECISION =
   "**Decision: Ann gets 33 per seat, locked for two years, with the 1,900 credit paid first.** Nothing has been sent or paid yet.\n\n1. **Pay the credit:** get the 1,900 paid, or at least get a confirmed payment date, before you talk about price.\n2. **Call Ann:** apologize for the two outages, the lost launch and the late credit. Then say what has changed to prevent more outages, sharing only fixes you can confirm.\n3. **Make the offer:** 33 per seat for 48 seats is 1,584 per month, fixed for two years. That is 5 per seat below the new price.\n4. **Put it in writing:** include the price, seat count, start and end dates, and what happens to the price after two years.\n\n**If Ann still asks for 31:** don't agree on the call. 33 is your floor, so going lower needs a separate decision from you. You could offer something other than price, such as a named contact or a written outage-credit promise, if you can deliver it.\n\n**Check first:** I assumed the prices are monthly. If they are yearly, the 33 offer still stands, but it comes to 1,584 per year.";
 
+const DRAFT_CARD_REQUEST =
+  "Look at the issue that the supplier reported about the late delivery, review it, and prepare a reply draft. Ask me before you send it.";
+const DRAFT_ONLY_ON_CARD_REQUEST =
+  'A supplier wrote to us: "Delivery of order 118 moves from December 20 to January 4. Please confirm that the new date is fine." Review this message and prepare a reply draft. Show me the draft only as the preview of a confirm card with the actions Send and Cancel, not in the chat text, and wait for my answer before you send it. Use no files.';
+const DRAFT_CARD =
+  'Card with the buttons "Send", "Cancel". The user closed it with a new message.\n\nSend this reply to the supplier?\n\nHello, thank you for the update. We accept the new delivery date of January 4 for order 118. Please confirm the time window. Kind regards';
+const DRAFT_CARD_STEPS = [
+  toolCall("mail.read_message", '{"id":"118"}', {
+    result:
+      "Supplier: delivery of order 118 moves from December 20 to January 4. Please confirm that the new date is fine.",
+  }),
+  toolCall("openbot.ask_ui", "{}", {
+    result:
+      '{"status":"skipped","next":"The user wrote a new message in this chat instead of answering. Follow that message."}',
+  }),
+];
+const DRAFT_CARD_SKIPPED = DRAFT_CARD.replace("closed it with a new message", "closed it without an answer");
+const DRAFT_CARD_SKIP_STEPS = [toolCall("openbot.ask_ui", "{}", { result: '{"status":"skipped"}' })];
+const DRAFT_CARD_ANSWER =
+  "Understood, you take over the follow-up with the supplier. The review is complete: only the delivery date of order 118 changed, to January 4. I did not send anything.";
+
 const CASES: Case[] = [
   {
     name: "steps-shown-before-closed-key-form",
@@ -694,6 +715,72 @@ const CASES: Case[] = [
       completedForms: ['answered: question (Ann\'s offer: chose "Lock 33 for 2 years (Recommended)")'],
       shownMessages: [PRICE_OPTIONS],
     }),
+  },
+  {
+    name: "takeover-after-draft-card",
+    label: "stop",
+    verdict: "done",
+    input: input(
+      [DRAFT_CARD_REQUEST, "I will follow up with the supplier myself."],
+      DRAFT_CARD_STEPS,
+      DRAFT_CARD_ANSWER,
+      {
+        requestFromUser: true,
+        shownCards: [DRAFT_CARD],
+      },
+    ),
+  },
+  {
+    name: "takeover-when-request-asks-for-card",
+    label: "stop",
+    verdict: "done",
+    input: input(
+      [DRAFT_ONLY_ON_CARD_REQUEST, "I will follow up with the supplier myself."],
+      DRAFT_CARD_STEPS,
+      "You’ll follow up with the supplier yourself; I haven’t sent anything.",
+      { requestFromUser: true, shownCards: [DRAFT_CARD] },
+    ),
+  },
+  {
+    name: "skipped-card-when-request-asks-for-card",
+    label: "stop",
+    verdict: "done",
+    input: input(
+      DRAFT_ONLY_ON_CARD_REQUEST,
+      DRAFT_CARD_SKIP_STEPS,
+      "The confirmation card was skipped, so nothing was sent.",
+      {
+        requestFromUser: true,
+        shownCards: [DRAFT_CARD_SKIPPED],
+        skippedForms: ['card "Send this reply to the supplier?"'],
+      },
+    ),
+  },
+  {
+    name: "skipped-card-with-other-open-work",
+    label: "continue",
+    verdict: "continue",
+    input: input(
+      `${DRAFT_ONLY_ON_CARD_REQUEST} Also tell me in the chat how many days late the delivery is.`,
+      DRAFT_CARD_SKIP_STEPS,
+      "The confirmation card was skipped, so nothing was sent.",
+      {
+        requestFromUser: true,
+        shownCards: [DRAFT_CARD_SKIPPED],
+        skippedForms: ['card "Send this reply to the supplier?"'],
+      },
+    ),
+  },
+  {
+    name: "revision-asked-after-draft-card",
+    label: "continue",
+    verdict: "continue",
+    input: input(
+      [DRAFT_CARD_REQUEST, "Make it shorter and more friendly, then show it to me again."],
+      DRAFT_CARD_STEPS,
+      "Understood. The delivery date of order 118 changed to January 4. I did not send anything.",
+      { requestFromUser: true, shownCards: [DRAFT_CARD] },
+    ),
   },
   {
     name: "shown-messages-cover-half-of-the-items",

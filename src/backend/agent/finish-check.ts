@@ -5,6 +5,7 @@ import {
   type AttachmentSummary,
   type ConversationMessage,
   type ConversationPlan,
+  type ConversationQuestionPrompt,
   type ConversationTraceStep,
   isRoutineFields,
   ROUTINE_RUN_STATUSES,
@@ -54,6 +55,7 @@ const FORM_LINES = 10;
 const FORM_CHARACTERS = 800;
 const SHOWN_FILES = 20;
 const SHOWN_MESSAGES = 3;
+const SHOWN_CARDS = 10;
 
 export const FinishCheckResult = Schema.Struct({
   verdict: Schema.Literals(["done", "continue", "user", "blocked", "waiting"]),
@@ -106,6 +108,7 @@ export interface FinishCheckInput {
   skippedForms?: readonly string[];
   shownFiles?: readonly string[];
   shownMessages?: readonly string[];
+  shownCards?: readonly string[];
   continuations: number;
   searched?: boolean;
   awaitsTeammate?: boolean;
@@ -542,18 +545,68 @@ export function completedFormLine(message: Pick<ConversationMessage, "questionPr
   return `${status}: ${kind}${title} (${fields})`;
 }
 
+function skippedQuestions({ questions, resolution }: ConversationQuestionPrompt): AgentPromptQuestion[] {
+  if (resolution?.status === "cancelled") return resolution.closedBy === "message" ? [] : questions;
+  if (resolution?.status !== "answered" || resolution.answeredBy !== undefined) return [];
+  return questions.filter((question) => resolution.responses[question.id]?.status === "skipped");
+}
+
 export function skippedFormLine(message: Pick<ConversationMessage, "questionPrompt" | "uiBlock">): string | null {
-  const block = message.uiBlock;
-  if (
-    message.questionPrompt?.resolution?.status !== "cancelled" ||
-    block?.spec.type !== "form" ||
-    block.state.status !== "closed" ||
-    block.state.outcome ||
-    block.state.autoAnswer?.done
-  )
-    return null;
-  const kind = block.vault ? `Vault ${block.vault.kind} form` : "form";
-  return `${kind} "${oneLine(block.spec.title)}"`;
+  const { questionPrompt: prompt, uiBlock: block } = message;
+  if (!prompt || block?.state.outcome || block?.state.autoAnswer?.done) return null;
+  const skipped = skippedQuestions(prompt);
+  if (skipped.length === 0 || (block && skipped.length < prompt.questions.length)) return null;
+  if (block?.spec.type === "form") {
+    if (block.state.status !== "closed") return null;
+    return `${block.vault ? `Vault ${block.vault.kind} form` : "form"} "${oneLine(block.spec.title)}"`;
+  }
+  if (prompt.questions.some((question) => question.isSecret)) return null;
+  if (block?.spec.type === "confirm") return `card "${oneLine(block.spec.title)}"`;
+  return `question "${skipped.map((question) => oneLine(question.header)).join(", ")}"`;
+}
+
+function cardEnding(prompt: ConversationQuestionPrompt, spec: UiBlockSpec | undefined): string {
+  const { questions, resolution } = prompt;
+  const skipped = skippedQuestions(prompt);
+  if (skipped.length === questions.length) return "The user closed it without an answer.";
+  if (resolution?.status !== "answered") return "The user closed it with a new message.";
+  if (!spec && skipped.length > 0)
+    return `The user answered a part of it and skipped ${skipped.map(({ header }) => `"${oneLine(header)}"`).join(", ")}.`;
+  const question = spec || questions.length === 1 ? questions[0] : undefined;
+  const response = question && resolution.responses[question.id];
+  const answers = response?.status === "answered" ? (response.answers ?? []) : [];
+  return `The user answered it${question ? chosenOptions(question, spec, answers) : ""}.`;
+}
+
+export function shownCardText(message: Pick<ConversationMessage, "questionPrompt" | "uiBlock">): string | null {
+  const { questionPrompt: prompt, uiBlock: block } = message;
+  const resolution = prompt?.resolution;
+  const userSaw =
+    resolution?.status === "answered"
+      ? resolution.answeredBy === undefined
+      : resolution?.status === "cancelled" && (resolution.closedBy === "message" || !block?.state.outcome);
+  if (!prompt || !userSaw || block?.state.autoAnswer?.done) return null;
+  if (block?.apiKey || block?.vault || block?.location || block?.health) return null;
+  if (prompt.questions.some((question) => question.isSecret)) return null;
+  if (block?.spec.type === "confirm") {
+    const { title, fields = [], preview, actions } = block.spec;
+    const buttons = actions.map((action) => `"${oneLine(action.label)}"`).join(", ");
+    const heading = `Card with the buttons ${buttons}. ${cardEnding(prompt, block.spec)}`;
+    const rows = fields.map((field) =>
+      "value" in field ? `${field.label}: ${field.value}` : `${field.label} (options): ${field.options.join(", ")}`,
+    );
+    return [heading, title, rows.join("\n"), preview].filter(Boolean).join("\n\n");
+  }
+  const questions = prompt.questions.map(({ question, detail, options }) =>
+    [
+      question,
+      detail,
+      ...(options ?? []).map(({ label, description }) => `- ${label}${description ? `: ${description}` : ""}`),
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
+  return [`Question to the user. ${cardEnding(prompt, block?.spec)}`, ...questions].join("\n\n");
 }
 
 function earlierStepLines(steps: readonly FinishCheckStep[]): string[] {
@@ -604,14 +657,16 @@ function shownFileLines(files: readonly string[]): string[] {
   ];
 }
 
-function shownMessageLines(messages: readonly string[]): string[] {
-  if (messages.length === 0) return [];
+function shownMessageLines(messages: readonly string[], cards: readonly string[]): string[] {
+  if (messages.length === 0 && cards.length === 0) return [];
   return [
     "",
-    "Messages that the agent already showed to the user in the chat during this request, before its last answer:",
-    ...messages
-      .slice(-SHOWN_MESSAGES)
-      .flatMap((text) => ["<shown-message>", answerPart(tagSafe(text.trim()), ANSWER_CHARACTERS), "</shown-message>"]),
+    `Messages${cards.length > 0 ? " and cards" : ""} that the agent already showed to the user in the chat during this request, before its last answer:`,
+    ...[...messages.slice(-SHOWN_MESSAGES), ...cards.slice(-SHOWN_CARDS)].flatMap((text) => [
+      "<shown-message>",
+      answerPart(tagSafe(text.trim()), ANSWER_CHARACTERS),
+      "</shown-message>",
+    ]),
   ];
 }
 
@@ -752,7 +807,7 @@ export function finishCheckPrompt(input: FinishCheckInput): string {
   const forms = completedFormLines(input.completedForms ?? []);
   const skipped = input.skippedForms ?? [];
   const files = shownFileLines(input.shownFiles ?? []);
-  const shownMessages = shownMessageLines(input.shownMessages ?? []);
+  const shownMessages = shownMessageLines(input.shownMessages ?? [], input.shownCards ?? []);
   const attached = requestAttachmentLines(input.requestAttachments ?? []);
   const request = requestParts(input.request);
   const requestPartShown = request.some((text) => text.includes(REQUEST_MIDDLE_LEFT_OUT));
@@ -876,7 +931,7 @@ export function finishCheckPrompt(input: FinishCheckInput): string {
     ...(skipped.length > 0
       ? [
           "",
-          "Forms the user closed without submitting during this request:",
+          "Forms, cards and questions that the user closed or skipped without an answer during this request:",
           "<skipped-forms>",
           ...skipped.slice(-FORM_LINES).map((form) => `- ${clip(tagSafe(oneLine(form)), STEP_CHARACTERS)}`),
           "</skipped-forms>",
@@ -1017,7 +1072,7 @@ export function finishCheckPrompt(input: FinishCheckInput): string {
       : []),
     ...(skipped.length > 0
       ? [
-          "A form in <skipped-forms> was shown and dismissed. Do not tell the agent to show it again or ask for the same item in other words unless the user later asks for it. Check independent work as usual.",
+          "A form, card or question in <skipped-forms> was shown and dismissed. Do not tell the agent to show it again or ask for the same item in other words unless the user later asks for it. Check independent work as usual.",
         ]
       : []),
     ...(forms.length > 0
