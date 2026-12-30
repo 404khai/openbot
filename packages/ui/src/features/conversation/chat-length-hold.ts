@@ -6,7 +6,7 @@ const MIN_CONTENT_PX = 200;
 const LAYOUT_CHANGE_WINDOW_MS = 600;
 const UNUSED_ROOM_MS = 1_500;
 const UNUSED_ROOM_CHECK_MS = 250;
-const WAITING_CARD =
+export const WAITING_CARD =
   ':is(.ui-block-card[data-status="pending"], .question-prompt-bubble:not([data-state="done"])):not([data-report], [data-chat-search-message] *, .result-wave[data-moving] *)';
 export const CHAT_ROOM_RELEASE_DELAY_MS = 800;
 
@@ -17,6 +17,7 @@ export interface ChatLengthHold {
   notePress(): void;
   noteReaderAction(click: MouseEvent): void;
   notePageChange(): void;
+  scrollForCard(target: number): void;
   heldRoom(): number;
   release(): void;
   reset(): void;
@@ -29,6 +30,7 @@ export function createChatLengthHold(
   roomMayClose: () => boolean,
 ): ChatLengthHold {
   let room = 0;
+  let roomBeforeKeep = 0;
   let heldEnd: number | undefined;
   let lastEnd: number | undefined;
   let width = scroller.clientWidth;
@@ -141,6 +143,7 @@ export function createChatLengthHold(
   return {
     tail,
     keep(following) {
+      roomBeforeKeep = room;
       if (!following && room === 0 && heldEnd === undefined && card === undefined) return;
       const scrollTop = scroller.scrollTop;
       const clientWidth = scroller.clientWidth;
@@ -203,6 +206,17 @@ export function createChatLengthHold(
       steadyTop = 0;
       wasFollowing = false;
       noteLayoutChange();
+    },
+    scrollForCard(target) {
+      scroller.scrollTop = target;
+      const next = Math.min(roomBeforeKeep, room + Math.ceil(target - scroller.scrollTop));
+      if (next > room && lastEnd !== undefined) {
+        setRoom(next);
+        heldEnd = lastEnd + next;
+        maxRoom = Math.max(maxRoom, next);
+        scroller.scrollTop = target;
+      }
+      steadyTop = scroller.scrollTop;
     },
     heldRoom: () => room,
     release() {
