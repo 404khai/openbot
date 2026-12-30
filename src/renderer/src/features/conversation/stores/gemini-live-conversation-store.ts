@@ -29,6 +29,7 @@ import {
   type LiveStep,
   loudness,
   quietLevels,
+  restartLiveCall,
 } from "./live-voice-levels";
 
 const GEMINI_LIVE_URL =
@@ -265,7 +266,7 @@ export function createGeminiLiveConversation(
   const port = deps.port ?? geminiLivePort();
   const [state, setState] = createStore<LiveState & { ended: boolean }>({
     step: "starting",
-    muted: false,
+    muted: deps.startMuted === true,
     error: null,
     levels: quietLevels(),
     ended: false,
@@ -344,7 +345,7 @@ export function createGeminiLiveConversation(
   let keptWords = false;
   let settling: SettlingAsk | null = null;
   let step: LiveStep = "starting";
-  let muted = false;
+  let muted = deps.startMuted === true;
   let interruptedTurn = false;
   let ending: GoodbyeWait | null = null;
 
@@ -1222,7 +1223,7 @@ export function createGeminiLiveConversation(
         draft.ended = false;
       });
       setStep("starting");
-      void start();
+      void restartLiveCall(deps, { disposed: () => disposed, muted: () => muted, start });
     }
   }
 
