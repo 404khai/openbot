@@ -86,6 +86,7 @@ function draftWithoutFix(text: string, fix: FeedbackFix): string {
 interface ConversationResources {
   agentActivityLabels: Map<string, { activityId: string; label: AgentActivityLabel }>;
   turnRuntimes: Map<string, TurnRuntime>;
+  browserErrors: Map<string, string>;
   browserOpenRequests: Map<
     string,
     {
@@ -443,6 +444,7 @@ export function createStableConversationState(
   const resources: ConversationResources = {
     agentActivityLabels: new BoundedMap(RESOURCE_MAP_LIMIT),
     turnRuntimes: new BoundedMap(RESOURCE_MAP_LIMIT),
+    browserErrors: new BoundedMap(RESOURCE_MAP_LIMIT),
     browserOpenRequests: new Map(),
     importTargetAgents: new BoundedMap(RESOURCE_MAP_LIMIT),
     threadImports: new Map<string, ThreadImport>(),
@@ -491,6 +493,7 @@ export function createStableConversationState(
     stopComposerTyping();
     resources.agentActivityLabels.clear();
     resources.turnRuntimes.clear();
+    resources.browserErrors.clear();
     resources.browserOpenRequests.clear();
     resources.importTargetAgents.clear();
     resources.threadImports.clear();
