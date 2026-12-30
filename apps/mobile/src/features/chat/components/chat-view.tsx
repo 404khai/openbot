@@ -131,6 +131,7 @@ import { ChatQueueButton } from "./chat-queue-button";
 import { ChatSelectionBar } from "./chat-selection-bar";
 import { addPastedFiles, ChatDropTarget } from "./composer-paste-target";
 import { type ComposerVoice, liveVoice } from "./composer-voice";
+import { useChatDictation } from "./use-chat-dictation";
 import type { ChatQueueController } from "./use-chat-queue";
 import {
   openDictationSettings,
@@ -820,12 +821,19 @@ export function ChatView({
   const leaveHiddenMessage = useCallback(() => latestDetachedReturn.current(), []);
   const liquidGlassAvailable = isLiquidGlassAvailable() && !reducedTransparency;
   const serverOnline = showsOnline(server);
-  const dictation = useComposerDictation({
+  const sharedDictation = useChatDictation({
+    target: draftChat,
+    focused: isFocused,
+    enabled: isFocused && canSend && !readOnly && !notice,
+  });
+  const editDictation = useComposerDictation({
     enabled: isFocused && serverOnline && canSend && !readOnly && !notice,
     focused: isFocused,
     readDraft: () => editDraft ?? getComposerDraft(draftChat),
     onDraft: setDraft,
   });
+  const dictation =
+    !sharedDictation.busy && (editDraft !== null || editDictation.busy) ? editDictation : sharedDictation;
   const writable = canSend && !readOnly && !notice;
   const voiceMissing = !speechNative;
   const composerDictation = useComposerDictationWithSettings(dictation);
@@ -1165,6 +1173,7 @@ export function ChatView({
   }, [outbox]);
   const editOutboxMessage = useRef<(clientMessageId: string) => Promise<void>>(async () => {});
   editOutboxMessage.current = async (clientMessageId) => {
+    if (sharedDictation.active) await sharedDictation.finish();
     let restored: OutboxDraft | null;
     const targetId = target.id;
     try {
