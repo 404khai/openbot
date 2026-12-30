@@ -96,7 +96,12 @@ It also gives a letter typed at the edge of a colored part, such as an @ mention
 the field. React Native copies the color of the letter before the cursor, or of the first letter when
 the cursor is at the start. The new letter then had the color of the mention, so the field wrote its
 text again to correct it, and the Japanese conversion stopped. Remove this part when React Native no
-longer copies the color there. Remove the setting when all parts are gone.
+longer copies the color there.
+
+A text field that becomes empty also goes back to its default typing style. Without this, the text
+typed after a deleted @ mention kept the color of the mention. Remove this part when
+`_updateTypingAttributes` in a React Native release resets the style of an empty field. 0.89.1 does
+not. Remove the setting when all parts are gone.
 
 @react-native-masked-view/masked-view 0.3.2 is patched in
 `patches/@react-native-masked-view%2Fmasked-view@0.3.2.patch` to change only its TypeScript types. They
