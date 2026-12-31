@@ -109,7 +109,7 @@ SSH program and keys of the user to reach the address that the user wrote. It do
 store the keys.
 An owner or admin of a joined server can also share the internet connection of their own computer
 with that server. While their desktop app is open and sharing is on, the pages of the profiles that
-use that computer go through it: the sites see the address of that computer, and the bytes go
+use that computer, or of all agents on the server when "Browse through my computer" is on, go through it: the sites see the address of that computer, and the bytes go
 through the encrypted host connection. That connection can use an OpenBot TURN or WebSocket relay.
 The computer connects only to public internet addresses, so the server cannot reach its local
 network. Neither computer logs the sites or the bytes. Stop sharing, or a closed app, stops it.
