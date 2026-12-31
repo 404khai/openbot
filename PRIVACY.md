@@ -2198,8 +2198,8 @@ Sign-out removes the session and the chosen server. It keeps no chats, agents or
 them from the server through the same encrypted connection as the web app each time the side panel
 opens, and they go when the panel closes.
 
-Dictation in the extension uses the microphone only while you record. The recording goes through the
-same encrypted connection to your server, and the server turns it into text with its own speech
+Dictation in the extension uses the microphone only while you record. The recording and up to three
+languages of your browser go through the same encrypted connection to your server, and the server turns it into text with its own speech
 recognition (Settings → Voice on that server: a model on the server, or the voice service that its owner
 set up there). The server keeps no recording. The text goes into your draft, and nothing is sent until
 you press Send. The extension never sends the recording to OpenBot or to a speech service itself.
@@ -2367,6 +2367,9 @@ Network traffic can also occur when:
   SHA-256, and keeps it in `runtimes` in the application data folder. For TinyASR, OpenBot downloads
   English and the chosen app or preferred language packs automatically in the background unless the
   user cancels or removes TinyASR, chooses another model, or uses a voice server for dictation.
+  When a member dictates in the Chrome extension or the web app through a server that uses TinyASR,
+  the server gets up to three languages of the browser with the recording, and downloads the packs of
+  these languages that it does not have.
   When a new version of OpenBot pins newer files of Parakeet TDT, OpenBot downloads them in the
   background the next time it recognizes speech, and uses the files that it has until then. The
   request carries no user data.
