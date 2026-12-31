@@ -2955,6 +2955,16 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
             };
             state.revision += 1;
           }
+          if (change.kind === "settings" && change.channels && state.channels) {
+            const { include, exclude } = change.channels;
+            const excluded = new Set(exclude);
+            state.channels = state.channels.map((channel) => ({
+              ...channel,
+              included: !excluded.has(channel.id) && (channel.included || include.includes(channel.id)),
+            }));
+            state.items = state.items.filter((item) => !item.channel || !excluded.has(item.channel.id));
+            state.today = state.today.filter((id) => state.items.some((item) => item.id === id));
+          }
           if (change.kind === "undo" || (change.kind === "item" && change.action === "reopen")) {
             const item = state.items.find((candidate) => candidate.id === change.id);
             const before = item && earlierFollowUp(serverId, item);

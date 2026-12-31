@@ -204,7 +204,7 @@ const Navigation = createSimpleContext({
       try {
         const page = await loadAgentMessagePage(agentId, messageId);
         if (!page) return false;
-        setMessageFocusRequest({ agentId, messageId, nonce: Date.now(), ...options });
+        setMessageFocusRequest({ ownerId: agentId, messageId, nonce: Date.now(), ...options });
         try {
           let readBoundary = page.messages.at(-1)?.id ?? messageId;
           try {
@@ -234,6 +234,19 @@ const Navigation = createSimpleContext({
         }
         return false;
       }
+    }
+
+    async function openChannelMessage(channelId: string, messageId: string): Promise<void> {
+      await Promise.resolve();
+      if (!scopeIsCurrent()) return;
+      const found = await channels.openMessage(channelId, messageId);
+      if (!scopeIsCurrent()) return;
+      if (!found) {
+        if (channels.state.selectedId === channelId)
+          actionToast.error(currentText().t("app.errorStatus.messageLoad"), { id: MESSAGE_OPEN_FAILED_TOAST_ID });
+        return;
+      }
+      setMessageFocusRequest({ ownerId: channelId, messageId, nonce: Date.now() });
     }
 
     const threadShown = (agentId: string, thread: string | undefined): boolean => {
@@ -331,6 +344,7 @@ const Navigation = createSimpleContext({
       openCreatedAgent,
       selectDirectMember,
       openAgentMessage,
+      openChannelMessage,
       messageFocusRequest,
       globalSearchOpen: search.open,
       setGlobalSearchVisibility: search.setOpen,

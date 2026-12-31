@@ -1455,7 +1455,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
   ): Promise<boolean> {
     if (workspace.state.selectedId !== agentId) return false;
     const found = await workspace.openSearchMessage(messageId);
-    if (found) setMessageFocusRequest({ agentId, messageId, nonce: Date.now(), ...options });
+    if (found) setMessageFocusRequest({ ownerId: agentId, messageId, nonce: Date.now(), ...options });
     return found;
   }
   function hostAdmin(serverId?: string): WebAdminRuntime {
@@ -4304,9 +4304,18 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
       await connectFollowUpHost(id);
       openMarketplace();
     },
-    openMessage: async (id, agentId, messageId) => {
+    openMessage: async (id, { agentId, messageId, channelId }) => {
       await connectFollowUpHost(id);
       showAgentsPage();
+      if (channelId) {
+        userOpensChat("channel", channelId);
+        setMobilePane("conversation");
+        if (await channels.openMessage(channelId, messageId))
+          setMessageFocusRequest({ ownerId: channelId, messageId, nonce: Date.now() });
+        else if (workspace.state.host?.hostId === id && channels.state.selectedId === channelId)
+          toast.error(t("app.errorStatus.messageLoad"), { id: "message-open-failed" });
+        return;
+      }
       agentThreads()?.tabs.open(agentId, MAIN_THREAD_ID);
       await openMessage(agentId, messageId);
     },

@@ -172,7 +172,7 @@ export interface MessageFocusOptions {
 }
 
 export interface MessageFocusRequest extends MessageFocusOptions {
-  agentId: string;
+  ownerId: string;
   messageId: string;
   nonce: number;
 }
