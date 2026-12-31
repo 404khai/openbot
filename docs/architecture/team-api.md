@@ -571,7 +571,7 @@ one side reads goes one way: the host does not send `TEAM_CLIENT_ONLY_CAPABILITI
 `context-estimate-v1`, `email-send-refusals-v1`, `agent-task-continued-answer-v1`,
 `channel-page-tasks-v1`, `agent-thread-naming-v1`),
 and a client does not send `TEAM_HOST_ONLY_CAPABILITIES` (`outlook-mcp-v1`, `agent-auto-continue-v1`,
-`studio-apps-v1`, `email-order-v1`, `agent-compaction-size-v1`,
+`studio-apps-v1`, `email-order-v1`, `runner-v1`, `agent-compaction-size-v1`,
 `whatsapp-notice-language-v1`, `browser-sign-in-site-v1`,
 `attachment-ranges-v1`, `file-ranges-v1`). Only the web client sends
 `sync-only-reload-v1`; each client sends the other client-only names.
