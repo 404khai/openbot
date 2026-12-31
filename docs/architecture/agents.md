@@ -3811,7 +3811,14 @@ key formats in the title and description, and keeps the other words, also after 
 `tokens:`. `update_profile` refuses a title or description that would save such a mask over the real
 value (#7919). When Computer Use is on but not
 ready, `computerUseProblem` gives the message of the driver state that Settings > Computer Use shows,
-and `computerUseMissingPermissions` names the missing macOS permissions. When Computer Use becomes ready
+and `computerUseMissingPermissions` names the missing macOS permissions. When macOS refuses an action
+although both are granted, that state has no message, because Settings has its own text for it, and
+`computerUseProblem` names what to restart: the extra server or OpenBot (#46841).
+Only a person can do these steps, so three places have the exact text: the instructions of a session that
+starts in this state, `computerUseNext` of `read_agent` for the caller itself, and the finish check. A part of the
+request that needs a desktop app then counts as blocked, and the check asks the agent for the first step when no
+answer gives it. They find that step by the words "In OpenBot on this Mac", so both texts keep them.
+When Computer Use becomes ready
 during a turn, the session of that thread keeps its tools and instructions until the refresh after the
 turn. Then `read_agent` for the caller itself adds `computerUseNext`: the tools arrive with the next
 turn, or after the background work of a Claude chat ends (#37386). `install_local_skill`,

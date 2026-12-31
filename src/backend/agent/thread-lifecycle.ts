@@ -432,6 +432,7 @@ export interface ThreadLifecycleOptions {
   agentCursorDrawn?: boolean;
   computerUseOnWayland?: boolean;
   computerUseInputRefused?: () => boolean;
+  computerUseRestartSteps?: () => string | null;
   computerUseForegroundInput?: boolean;
   responseStyle?: () => ResponseStyle;
   sharedInstructions?: () => HostSharedInstructions;
@@ -473,6 +474,7 @@ export class ThreadLifecycle {
   readonly #agentCursorDrawn: boolean;
   readonly #computerUseOnWayland: boolean;
   readonly #computerUseInputRefused: () => boolean;
+  readonly #computerUseRestartSteps: () => string | null;
   readonly #computerUseForegroundInput: boolean;
   readonly #responseStyle: () => ResponseStyle;
   readonly #sharedInstructions: () => HostSharedInstructions;
@@ -541,6 +543,7 @@ export class ThreadLifecycle {
     this.#agentCursorDrawn = options.agentCursorDrawn ?? false;
     this.#computerUseOnWayland = options.computerUseOnWayland ?? false;
     this.#computerUseInputRefused = options.computerUseInputRefused ?? (() => false);
+    this.#computerUseRestartSteps = options.computerUseRestartSteps ?? (() => null);
     this.#computerUseForegroundInput = options.computerUseForegroundInput ?? false;
     this.#responseStyle = options.responseStyle ?? (() => DEFAULT_RESPONSE_STYLE);
     this.#sharedInstructions = options.sharedInstructions ?? (() => EMPTY_HOST_SHARED_INSTRUCTIONS);
@@ -2169,6 +2172,7 @@ export class ThreadLifecycle {
           this.#memoryReview(),
           this.#skillRevision(),
           this.#computerUseInputRefused(),
+          this.#computerUseRestartSteps(),
           mcpServers.map((config) => [config.id, config.name, config.transport]),
           yield* this.#homeSkills(agent, client),
           yield* this.#workspaceSkills(agent, client),
@@ -2472,6 +2476,7 @@ export class ThreadLifecycle {
       agentCursorDrawn: this.#agentCursorDrawn,
       computerUseOnWayland: this.#computerUseOnWayland,
       computerUseInputRefused: this.#computerUseInputRefused(),
+      computerUseRestartSteps: this.#computerUseRestartSteps(),
       computerUseForegroundInput: this.#computerUseForegroundInput,
       responseStyle: isGameStudioProfile(agent.description) ? ("natural" as const) : this.#responseStyle(),
       sharedInstructions: this.#sharedInstructions(),

@@ -127,6 +127,7 @@ export interface FinishCheckInput {
   stoppedPrograms?: readonly StoppedProgram[];
   picturesNeedPaidPlan?: boolean;
   takeoverFinished?: boolean;
+  computerUseRestartSteps?: string;
   clock?: FinishCheckClock;
   scripts?: FinishCheckScripts;
 }
@@ -1133,6 +1134,13 @@ export function finishCheckPrompt(input: FinishCheckInput): string {
     ...(certificateRefusedLastPage(input)
       ? [
           'A tool step shows that the browser refused the security certificate of a page. If that page did not open later, it has no sign-in field, and only the user can fix the certificate. The sign-in there and the work that needs that page are "blocked", also when the request, the plan or an earlier check names the password step: do not ask for list_logins or submit_secret for it. First look at the parts of the request that do not need that page: when one of them is not done, choose "continue" and name only that part. The plan of the agent is a record, not a part of the request: never choose "continue" to update it, to mark its steps or to report again. When each open part needs that page, choose "blocked", not "done".',
+        ]
+      : []),
+    ...(input.computerUseRestartSteps
+      ? [
+          `Computer Use on this computer does not work until a person does these steps: "${input.computerUseRestartSteps}"`,
+          'This matters only for a part of the request that needs a desktop app on this computer and that is not done. A part that the agent did before, or on another connected computer, is done. When no such part is open, ignore these steps and do not mention a restart. Such an open part is "blocked", also when the agent tried no other way. Never tell the agent to check again, to try another way or to restart anything. First look at each part that needs no desktop app, such as a file, a search or a message: when one of them is not done, choose "continue", not "blocked", and name only that part. Choose "blocked" only when all of these parts are done.',
+          'When a part is blocked in this way, take the sentence of these steps that starts with "In OpenBot on this Mac". <answer> or an earlier answer must tell the person that same action in that same place, and the name of that same control, in any language and in any words. Naming another page, only saying "restart the server" or "restart it from OpenBot", or asking to turn on a permission is not that step. The sentence after it is optional. When that step is missing, choose "continue", not "blocked", and in "missing" write only: tell the person this step, with the words of the sentence and no quotation marks.',
         ]
       : []),
     ...(localPageRefusedLast(input)

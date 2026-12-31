@@ -3412,6 +3412,7 @@ export async function createApplicationServices({
     platform: process.platform,
     drawsCursor: cuaDriverDrawsCursor,
     foregroundInput: computerUseForegroundInput,
+    extraServer: localServerChild !== null,
     onDiagnostic: (message) => {
       Effect.runFork(appendRemoteDiagnosticLog(join(app.getPath("userData"), "logs", "remote"), "cua-driver", message));
     },
@@ -3835,7 +3836,8 @@ export async function createApplicationServices({
     computerUseInputRefused: () => agentsShareDisplay && cuaDriver.waylandInputRefused(),
     computerUseForegroundInput,
     computerUseMissingPermissions: () => cuaDriver.missingPermissions(),
-    computerUseProblem: () => cuaDriver.lastState.message,
+    computerUseProblem: () => cuaDriver.problemForAgent(),
+    computerUseNeedsRestart: () => cuaDriver.needsRestart(),
     requestTimeoutMs: 30_000,
     offProviders: providerUse.off(),
     providerAccounts,
