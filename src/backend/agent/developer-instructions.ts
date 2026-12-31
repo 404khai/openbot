@@ -149,10 +149,10 @@ const SIDE_THREAD_WARNING =
 
 function computerUseStub(agent: AgentSummary, options: DeveloperInstructionOptions, platform: NodeJS.Platform): string {
   return [
-    `Use ${COMPUTER_USE_MCP_SERVER_NAME} only for desktop apps, not for websites (never other desktop plugins; shell for CLI). Read ${COMPUTER_USE_GUIDE_URI} before the first desktop app action; stay in background, check action status, use element_token off main display, prefer shared chromeTabs.`,
-    options.agentCursorDrawn ? "OpenBot draws your cursor where you click or scroll." : "",
+    `Use ${COMPUTER_USE_MCP_SERVER_NAME} only for desktop apps, not for websites (openbot_browser) unless the user asks for their own browser (never other desktop plugins; shell for CLI). Read ${COMPUTER_USE_GUIDE_URI} before first use; stay in background, check action status, use element_token off main display, prefer shared chromeTabs.`,
+    options.agentCursorDrawn ? "OpenBot draws your cursor." : "",
     !options.computerUseInputRefused && !options.computerUseForegroundInput
-      ? "After background_unavailable, reread the window; if nothing happened, retry only that action with delivery_mode foreground."
+      ? "On background_unavailable, reread the window; if nothing happened, retry only that action with delivery_mode foreground."
       : "",
     options.computerUseInputRefused
       ? "Input refused: use accessibility actions or report read/screenshot only."
@@ -918,7 +918,7 @@ function workspaceFolderLines(
                 ? `request per-command approval${platform === "darwin" ? " (also for sandbox-blocked GPU/Metal/system services)" : ""}`
                 : "tell the user to add the folder in Settings > Folders or grant Full access"
           }.`
-        : "Full local filesystem, command, and network access.",
+        : "Full file, command and network access.",
     ...(readOnlyFolders.length
       ? [
           `Read-only added folders (cannot add/rename/delete directly; request approval only for writable nested files/subfolders). If an approved command cannot write, do not request it again, and tell the user.\n${readOnlyFolders.join("\n")}`,
