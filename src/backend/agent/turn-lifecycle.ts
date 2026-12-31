@@ -2110,7 +2110,8 @@ export class TurnLifecycle {
       taskId !== null &&
       deliveries.length > 0 &&
       deliveries.every(({ delivery }) => delivery.sender.kind === "agent" && delivery.sender.agentId === agentId) &&
-      this.#hooks.startedThread(agentId, taskId)
+      (this.#hooks.startedThread(agentId, taskId) ||
+        deliveries.every(({ delivery }) => this.#mailbox.isTaskFollowUp(delivery.messageId)))
     );
   }
 
@@ -6053,7 +6054,7 @@ export class TurnLifecycle {
     if (selfStartedTurn(running, deliveries)) return isNoResponseRequestedAnswer;
     if (!deliveries.some(({ delivery }) => delivery.sender.kind === "agent")) return null;
     if (this.#answeredEachTeammateRequest(deliveries)) return (text) => hasNoWords(text) || isFillerAnswer(text);
-    if (deliveries.every(({ delivery }) => teammateUpdate(delivery)))
+    if (deliveries.every(({ delivery }) => teammateUpdate(delivery)) || this.#ownTaskReports(deliveries))
       return (text) => hasNoWords(text) || isNoResponseRequestedAnswer(text);
     return hasNoWords;
   }
