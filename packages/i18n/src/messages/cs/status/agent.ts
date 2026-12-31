@@ -35,6 +35,9 @@ export const messages = {
     "Pro tento nástroj se už neptat. Ostatní nástroje {name} se stále mohou ptát.",
   "status.agent.mcpConsentDecline": "Nepovolovat",
   "status.agent.mcpConsentDeclineDetail": "Ponechat přístup zablokovaný.",
+  "status.agent.appConsentQuestion": "Může {name} použít aplikaci {app}?",
+  "status.agent.appConsentAllowOnceDetail": "Jen tentokrát.",
+  "status.agent.appConsentDeclineDetail": "Akce se neprovede.",
   "status.agent.planApprovalHeader": "Schválení plánu",
   "status.agent.planApprovalEmpty": "Agent nenapsal žádný plán.",
   "status.agent.planApprovalDetail":

@@ -2409,6 +2409,16 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         approve: (agentId, hostname) => this.#memories.allowSecurityChecks(agentId, hostname),
       },
       agentName: (agentId) => store.get(agentId)?.name,
+      mcpAsker: (agentId) => {
+        const agent = store.get(agentId);
+        return agent
+          ? {
+              name: agent.name,
+              servers: this.enabledMcpServers(agentId).map(({ name }) => name),
+              redact: (text) => this.#mcp.redactForAgent(text),
+            }
+          : undefined;
+      },
       taskTitle: (agentId, publicThreadId) => {
         const taskId = this.#tasks.taskForThread(publicThreadId);
         return taskId !== null && this.#tasks.has(agentId, taskId)
@@ -4011,8 +4021,19 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         }),
       recheckMissingProviders: (providers) => this.#providers.recheckMissingForAgent(providers),
       ensureProvider: (provider) => this.#providers.prepareBackgroundProfile(provider),
-      createSubagentClient: (provider, accountId, tools, confinement) =>
-        this.#providers.createSubagentClient(provider, accountId, tools, confinement),
+      createSubagentClient: (provider, accountId, tools, confinement, apps) =>
+        this.#providers.createSubagentClient(provider, accountId, tools, confinement, apps),
+      apps: {
+        servers: (agentId, threadId) => {
+          const agent = this.#store.get(agentId);
+          return agent
+            ? this.#threads.delegatedMcpServers(agent, this.#conversation.publicThreadId(agentId, threadId))
+            : Effect.succeed([]);
+        },
+        codexParams: (agentId, client, servers, asksForChanges) =>
+          this.#threads.delegatedCodexParams(agentId, client, servers, asksForChanges),
+        ask: (request, signal) => this.#attention.awaitDelegatedMcpElicitation(request, signal),
+      },
       sharedRoot: () => this.#store.sharedRoot,
       writeAreas: () => agentWriteAreas(this.#store.list(), this.#store.sharedRoot),
       autoApproves: (agentId) => (approvalAutomation ?? NO_APPROVAL_AUTOMATION).autoApproves(agentId),
