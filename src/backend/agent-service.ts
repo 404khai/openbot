@@ -7949,6 +7949,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     for (const session of sessions) {
       const work = this.#unfinishedWork(session, cause);
       const taskId = this.#tasks.taskForThread(session.threadId);
+      yield* this.#turn.keepAnsweredInChat(agentId, session.threadId, taskId);
       if (work.length === 0 || (taskId && this.#tasks.threadId(taskId) === null)) continue;
       const continues = yield* this.#turn.moveBackgroundWork(agentId, session.externalSessionId, work).pipe(
         Effect.catch((failure) =>
@@ -9428,12 +9429,18 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     agentId: string,
     queuedRuns: readonly string[] = [],
   ) {
+    const requireIdle = (exceptQueued: readonly string[]) => {
+      const agent = this.#conversation.requireKnownAgent(agentId);
+      if (this.#mainChatBusy(agent, exceptQueued))
+        throw new ContextResetBusyError(sourceText("error.agent.stopBeforeClearContext"));
+    };
+    yield* this.#drain.endPlanContinuation(agentId, null, false);
+    yield* lifecycleStep("clear agent context", () =>
+      requireIdle([...queuedRuns, ...this.#mailbox.answeredContinuationIds(agentId, null)]),
+    );
     yield* this.#drain.endPlanContinuation(agentId, null);
     const threadId = yield* lifecycleStep("clear agent context", () => {
-      const agent = this.#conversation.requireKnownAgent(agentId);
-      if (this.#mainChatBusy(agent, queuedRuns)) {
-        throw new ContextResetBusyError(sourceText("error.agent.stopBeforeClearContext"));
-      }
+      requireIdle(queuedRuns);
       const database = this.#store.database;
       const threadId = this.#conversation.withConversationTransaction(agentId, ({ threadId, snapshot }) => {
         const last = snapshot.messages.at(-1);
@@ -9482,7 +9489,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         Boolean(
           working?.activeTurnId && !(working.threadId && this.messaging.inMessagingLane(agentId, working.threadId)),
         ) ||
-        this.#mailbox.hasUnfinishedDeliveryOutsideTasks(agentId, this.#tasks.oneTurnAtATime(agentId), [], false) ||
+        this.#mailbox.hasUnfinishedDeliveryOutsideTasks(
+          agentId,
+          this.#tasks.oneTurnAtATime(agentId),
+          this.#mailbox.answeredContinuationIds(agentId, null),
+          false,
+        ) ||
         this.#threads.mainContextBusy(agent)
       );
     };
@@ -12523,6 +12535,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     this.#attention.expireDetached(task.agentId, task.threadId);
     yield* this.#memoryReview.forgetThread(task.agentId, task.threadId);
     yield* this.#returnTaskAnswers(task);
+    yield* this.#drain.endPlanContinuation(task.agentId, task.taskId);
     for (const message of this.#mailbox.queuedTaskMessages(task.agentId, task.taskId))
       yield* this.cancelQueuedMessage(task.agentId, message.deliveryId);
     yield* lifecycleStep("check task", () => {
