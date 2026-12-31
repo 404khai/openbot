@@ -522,6 +522,7 @@ import { READ_VIDEO_DEFAULT_FRAMES, readVideoToolSchema, type VideoReaderHost } 
 import { visualPageText } from "./visual-page-text";
 import type { WebhookRoutineRequester } from "./webhook-routine-tool";
 import { handleWhatsAppReadOnlyTool, isWhatsAppReadOnlyRequest } from "./whatsapp-read-only-tool";
+import type { WorkOrigin } from "./work-origin";
 
 const logger = createOpenBotLogger("openbot-tool-router");
 
@@ -993,6 +994,7 @@ export interface OpenBotToolRouterOptions {
   clientComputer?: ClientComputer | null | undefined;
   fromChrome: (deliveryId: string) => string | null;
   sentHere: (deliveryId: string) => boolean;
+  workOrigin: (agentId: string, turnId: string) => WorkOrigin;
   channelPeople: (deliveryId: string) => ReadonlySet<string> | undefined;
   hooks: OpenBotToolRouterHooks;
 }
@@ -1072,6 +1074,7 @@ export class OpenBotToolRouter {
   readonly #clientComputer: ClientComputer | null;
   readonly #fromChrome: (deliveryId: string) => string | null;
   readonly #sentHere: (deliveryId: string) => boolean;
+  readonly #workOrigin: (agentId: string, turnId: string) => WorkOrigin;
   readonly #channelPeople: (deliveryId: string) => ReadonlySet<string> | undefined;
   readonly #attachments: AttachmentGateway;
   readonly #channels: ChannelService;
@@ -1189,6 +1192,7 @@ export class OpenBotToolRouter {
     this.#clientComputer = options.clientComputer ?? null;
     this.#fromChrome = options.fromChrome;
     this.#sentHere = options.sentHere;
+    this.#workOrigin = options.workOrigin;
     this.#channelPeople = options.channelPeople;
     this.#attachments = options.attachments;
     this.#channels = options.channels;
@@ -1766,6 +1770,7 @@ export class OpenBotToolRouter {
                     sourceText("status.agent.sharedComputerWaiting", { computer: computerName }),
                   ),
                 this.#longestToolWaitMs(client, toolRequest.params.threadId),
+                () => this.#workOrigin(agentId, toolRequest.params.turnId),
               ).pipe(
                 Effect.raceFirst(requestAborted(signal)),
                 Effect.ensuring(
@@ -4197,6 +4202,7 @@ export class OpenBotToolRouter {
     );
     if (sidebarResult) return sidebarResult;
 
+    const outsideWork = () => this.#workOrigin(senderAgentId, params.turnId) !== "inside";
     const runPause = this.#runRoutinePause(params, senderAgentId);
     const runTurn = this.#routineRunTurns.get(params.turnId);
     if (runPause !== null && runTurn?.ended)
@@ -4210,6 +4216,7 @@ export class OpenBotToolRouter {
       senderAgentId,
       () => this.#requestedByPerson(senderAgentId, params.turnId, executionThreadId),
       () => this.#chatRequester(senderAgentId, params.turnId, executionThreadId),
+      outsideWork,
     );
     const pausedRoutine =
       runPause !== null && routineResult?.success
@@ -4233,6 +4240,10 @@ export class OpenBotToolRouter {
       new Set(withoutWorkflowBuilder(this.#hooks.listAgents()).map((agent) => agent.id)),
       (routineId) => this.#routines.answerPlace(routineId),
     );
+    if (flowResult?.success && params.tool === "connect_routine_agents") {
+      const routineId = isRecord(params.arguments) ? params.arguments.routineId : undefined;
+      if (isString(routineId) && outsideWork()) this.#routines.noteOutsideWork(routineId);
+    }
     if (flowResult) return flowResult;
 
     if (CRM_TOOL_NAMES.has(params.tool)) {
@@ -4358,6 +4369,7 @@ export class OpenBotToolRouter {
                 ),
             }
           : null,
+        outsideWork,
       );
       if (workflowResult) return workflowResult;
     }

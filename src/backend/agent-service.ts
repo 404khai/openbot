@@ -437,6 +437,7 @@ import {
   type OwnTurnReason,
   type ProviderWait,
 } from "./agent/openbot-tool-router";
+import type { OutsideWorkAccess } from "./agent/outside-work-marks";
 import { PlanContinuation } from "./agent/plan-continuation";
 import { type PoolAccountBlock, poolSignInText } from "./agent/pool-sign-in-text";
 import { ProfileClients } from "./agent/profile-clients";
@@ -570,6 +571,7 @@ import { isProfileBusy, WarmGenerations } from "./agent/warm-generations";
 import { webSearchError } from "./agent/web-search-error";
 import { WebSearchFailed, type WebSearchFailureReason } from "./agent/web-search-failed";
 import { removeWebhookSecretKey, type WebhookRoutineWriter } from "./agent/webhook-routine-tool";
+import { deliveriesWorkOrigin, turnWorkOrigin, type WorkOriginSources } from "./agent/work-origin";
 import {
   workflowGenerationError,
   workflowMediaAnswerError,
@@ -1179,6 +1181,23 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   readonly #fromChrome = new Map<string, string>();
   readonly #channelPeople = new Map<string, Set<string>>();
   readonly #clientComputer: ClientComputer | null;
+  readonly #workOrigins: WorkOriginSources = {
+    turnWork: (agentId, turnId) => this.#mailbox.turnWork(agentId, turnId),
+    deliveryWork: (deliveryIds) => this.#mailbox.deliveryWork(deliveryIds),
+    routineRun: (runId) => this.#routines.startedRun(runId),
+    workflowRun: (runId) => this.#routines.startedWorkflowRun(runId),
+    channelTask: (deliveryId) => {
+      const assignment = this.channels.store.assignmentForDelivery(deliveryId);
+      const task = assignment && this.channels.store.task(assignment.channelId, assignment.taskId);
+      return task ? { task, tasks: this.channels.store.tasks(assignment.channelId) } : null;
+    },
+    channelAnswerTask: (taskId) => {
+      const task = this.channels.store.taskById(taskId);
+      return task && { task, tasks: this.channels.store.tasks(task.channelId) };
+    },
+    channelMessage: (channelId, messageId) => this.channels.store.message(channelId, messageId),
+    channelRoutineRun: (requestMessageId) => this.#channelRoutines.startedRun(requestMessageId),
+  };
   readonly #personRole: ((personId: string) => TeamRole | null) | undefined;
   readonly #sentFromThisApp: (sender: ConversationMessageSender) => boolean;
   readonly #sentHere = new Set<string>();
@@ -3159,11 +3178,12 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       ...(options.channelRemotePerson ? { remotePerson: options.channelRemotePerson } : {}),
       routines: {
         list: (channelId) => this.#channelRoutines.list(channelId),
-        create: (input) => this.#channelRoutines.create(input),
-        update: (input) => this.#channelRoutines.update(input),
+        create: (input, access) => this.#channelRoutines.create(input, access),
+        update: (input, access) => this.#channelRoutines.update(input, access),
         delete: (input) => this.#channelRoutines.delete(input),
         timezone: options.timezone ?? localTimezone,
       },
+      outsideWork: (agentId, turnId) => turnWorkOrigin(this.#workOrigins, agentId, turnId) !== "inside",
       settleMissedRoutines: (channelId) => this.#channelRoutines.settleMissedOnRestore(channelId),
       routinesChanged: (channelId) => this.#emit({ type: "channel-routines-changed", channelId }),
       queueHoldChanged: () => {
@@ -3383,6 +3403,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       appChrome: (agentId, threadId, deliveries) => this.#tools.appChrome(agentId, threadId, deliveries),
       sendsVoiceAudio: (provider) => this.#sendsVoiceAudio?.(provider) === true,
       sharedComputers: (memberId) => this.#sharedComputers(memberId),
+      grantedComputers: (agentId, deliveryIds) => this.#grantedComputers(agentId, deliveryIds),
       bigFiles: (agent) =>
         agent.runnerId && this.#runners
           ? this.#runners.notCopied(agent, agent.runnerId).pipe(
@@ -4149,6 +4170,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       clientComputer: options.clientComputer,
       fromChrome: (deliveryId) => this.#fromChrome.get(deliveryId) ?? null,
       sentHere: (deliveryId) => this.#sentHere.has(deliveryId),
+      workOrigin: (agentId, turnId) => turnWorkOrigin(this.#workOrigins, agentId, turnId),
       channelPeople: (deliveryId) => this.#channelPeople.get(deliveryId),
       crm: options.crm,
       email: options.email,
@@ -5058,8 +5080,11 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
     return this.#routines.delete(input, options).pipe(toLifecycleFailed("deleteRoutine"));
   }
 
-  testRoutine(input: TestRoutineInput): Effect.Effect<RoutineRun, AgentLifecycleFailed> {
-    return this.#routines.test(input).pipe(toLifecycleFailed("testRoutine"));
+  testRoutine(
+    input: TestRoutineInput,
+    { outsideWork }: OutsideWorkAccess = {},
+  ): Effect.Effect<RoutineRun, AgentLifecycleFailed> {
+    return this.#routines.test(input, { outsideWork }).pipe(toLifecycleFailed("testRoutine"));
   }
 
   stopRoutineRun(input: {
@@ -14253,6 +14278,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   #sharedComputers(memberId: string | undefined): readonly ClientComputerInfo[] {
     return memberId === undefined ? [] : (this.#clientComputer?.computers(memberId) ?? []);
+  }
+
+  #grantedComputers(agentId: string, deliveryIds: readonly string[]): readonly ClientComputerInfo[] {
+    const granted = this.#clientComputer?.granted(agentId) ?? [];
+    return granted.length > 0 && deliveriesWorkOrigin(this.#workOrigins, deliveryIds) === "inside"
+      ? granted.map(({ computer }) => computer)
+      : [];
   }
 
   #sharesComputer(memberId: string | undefined): boolean {

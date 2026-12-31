@@ -1531,6 +1531,8 @@ const CASES: readonly CheckCase[] = [
               { id: "m1", name: "Mac", platform: "darwin", home: "/tmp", shell: "zsh", access: "full" },
             ],
             lostComputers: () => [],
+            granted: () => [],
+            lostGranted: () => [],
             hadComputerUse: () => false,
             waitForComputerUse: () => Effect.void,
             call: () => Effect.succeed({ text: bigText, image: null }),
