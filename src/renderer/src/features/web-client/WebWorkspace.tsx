@@ -663,9 +663,9 @@ const THREAD_DELETE_WAIT_MS = 3000;
 
 function newAgentAvatar(
   style: AvatarStyle | null = null,
-): Pick<FirstAgentDraft, "avatarSeed" | "avatarHue" | "avatarColor"> {
-  const { avatarSeed, avatarHue } = createFirstAgentDraft(style);
-  return { avatarSeed, avatarHue, avatarColor: null };
+): Pick<FirstAgentDraft, "avatarSeed" | "avatarHue" | "avatarColor" | "facePicked" | "faceKey"> {
+  const { avatarSeed, avatarHue, avatarColor = null } = createFirstAgentDraft(style);
+  return { avatarSeed, avatarHue, avatarColor };
 }
 
 async function reportedFailure(send: () => Promise<unknown>, options: PromptAnswerOptions | undefined) {
@@ -5641,6 +5641,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                 <WebAgentSettings
                   runtime={workspace.runtime}
                   capabilities={workspace.state.capabilities}
+                  agents={workspace.shownAgents()}
                   first={firstAgent()}
                   host={agentHost()}
                   preference={creationPreference()}
@@ -5651,8 +5652,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                   accountChoice={agentAccountChoice()}
                   accountUsage={agentAccountUsage()}
                   initialDraft={{ ...createFirstAgentDraft(), ...untrack(agentAvatar) }}
-                  onDraftChange={({ avatarSeed, avatarHue, avatarColor }) =>
-                    setAgentAvatar({ avatarSeed, avatarHue, avatarColor })
+                  onDraftChange={({ avatarSeed, avatarHue, avatarColor, facePicked, faceKey }) =>
+                    setAgentAvatar({ avatarSeed, avatarHue, avatarColor, facePicked, faceKey })
                   }
                   onClose={() => setCreating(false)}
                   onSave={() => {
