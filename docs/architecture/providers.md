@@ -163,6 +163,10 @@ The history import uses the same kinds. It leaves out an update that the chat al
 in the thinking group of an older chat. `bun --conditions=browser scripts/claude-thinking-boundary-e2e.ts` tests this
 with a stand-in CLI, and with `--gateway` for another API address.
 
+Anthropic returns only a summary of an update, and that summary sometimes starts with "Claude writes:".
+`claudeUpdateText` removes this label from the live progress message and from an imported update. The import also ignores
+the label when it compares texts, because an older release stored it.
+
 The text of such an update is a summary of one or two sentences, and it can be empty. The full text does not reach
 OpenBot, so an explanation before a question, confirm or key card was lost (#20111). Claude agents have the
 `openbot.show_message` tool for text that the user must read before a card (`claude-show-message.ts`).
