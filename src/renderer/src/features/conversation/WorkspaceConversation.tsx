@@ -115,7 +115,7 @@ export function WorkspaceConversation(props: { account: () => CentralAuthUser })
   } = useProviders();
   const connectFromComposer = async (provider: AgentProviderId) => {
     const server = activeServer();
-    if (isKeyOnlyProvider(provider) && server) openServerSettings(server.id, null, "providers", provider);
+    if (isKeyOnlyProvider(provider) && server) openServerSettings(server.id, null, "providers", { provider });
     else await connection.connect(provider, "composer");
   };
   const signInWithCode = (provider: AgentProviderId) => connection.alternative(provider, "composer");
@@ -757,9 +757,9 @@ export function WorkspaceConversation(props: { account: () => CentralAuthUser })
             : Promise.resolve({ messageIds: [], total: 0 })
         }
         onSearchThreads={searchThreadsAction()}
-        onOpenSearchMessage={async (messageId) => {
+        onOpenSearchMessage={async (messageId, options) => {
           const agentId = activeAgent()?.id;
-          if (agentId) await openAgentMessage(agentId, messageId);
+          if (agentId) await openAgentMessage(agentId, messageId, options);
         }}
         onReadHistoryDates={async (agentId, messageId) => {
           const page = await conversationPort().agent.readConversationPage({
