@@ -46,7 +46,11 @@ import {
   withChannelTools,
 } from "../src/backend/agent/tool-catalog";
 import { toolGuidance } from "../src/backend/agent/tool-guidance";
-import { TurnContext } from "../src/backend/agent/turn-context";
+import {
+  deliveredTurnContextFromParams,
+  parseDeliveredTurnContext,
+  TurnContext,
+} from "../src/backend/agent/turn-context";
 import { unclearMessageCheckPrompt } from "../src/backend/agent/unclear-message-check";
 import {
   type DeliveredSnapshotPayload,
@@ -1838,6 +1842,102 @@ const CASES: readonly CheckCase[] = [
       assert.equal(chromeText.includes(secret), false);
       assert.equal(chromeText.includes("[redacted-unscanned]"), false);
       assert.equal(chromeJson.value.includes('[e23] button "Item 23" ops@example.com'), true);
+    },
+  },
+  {
+    name: "TurnContext digest persistence skips unchanged blocks on resume, ignores storedCount changes, resends changed blocks, and parses promptsSinceInstructions",
+    run: () => {
+      const startParams = {
+        memoryContext: {
+          memories: [{ id: "m1", text: "User prefers concise tables.", origin: "automatic" as const }],
+          storedCount: 10,
+          limit: 100,
+        },
+        agentContext: "Role: Analyst",
+        instructionsFile: { fileName: "AGENTS.md" as const, text: "Be brief.", truncated: false },
+        sectionTeammates: {
+          name: "Product",
+          members: [{ id: "a2", name: "Sam", title: "Writer" }],
+        },
+        savedLogins: true,
+        turnStyleReminder: true,
+      };
+      const persisted = deliveredTurnContextFromParams(startParams, true);
+      assert.equal(typeof persisted.memories, "string");
+      assert.equal(typeof persisted.instructionsFile, "string");
+      assert.equal(typeof persisted.sectionTeammates, "string");
+
+      const resumed = new TurnContext();
+      resumed.set(
+        "t1",
+        {
+          ...startParams,
+          memoryContext: { ...startParams.memoryContext, storedCount: 14 },
+          deliveredTurnContext: persisted,
+        },
+        true,
+      );
+      assert.deepEqual(resumed.take("t1", {}, false), []);
+
+      const changedMemory = new TurnContext();
+      changedMemory.set(
+        "t2",
+        {
+          ...startParams,
+          memoryContext: {
+            memories: [{ id: "m1", text: "User prefers bullet lists.", origin: "automatic" as const }],
+            storedCount: 10,
+            limit: 100,
+          },
+          deliveredTurnContext: persisted,
+        },
+        true,
+      );
+      assert.equal(
+        changedMemory.take("t2", {}, false).some((block) => block.includes("User prefers bullet lists.")),
+        true,
+      );
+
+      const changedFile = new TurnContext();
+      changedFile.set(
+        "t3",
+        {
+          ...startParams,
+          instructionsFile: { fileName: "AGENTS.md" as const, text: "Be very brief.", truncated: false },
+          deliveredTurnContext: persisted,
+        },
+        true,
+      );
+      assert.equal(
+        changedFile.take("t3", {}, false).some((block) => block.includes("Be very brief.")),
+        true,
+      );
+
+      const changedTeammates = new TurnContext();
+      changedTeammates.set(
+        "t4",
+        {
+          ...startParams,
+          sectionTeammates: {
+            name: "Product",
+            members: [{ id: "a3", name: "Lee", title: "Designer" }],
+          },
+          deliveredTurnContext: persisted,
+        },
+        true,
+      );
+      assert.equal(
+        changedTeammates.take("t4", {}, false).some((block) => block.includes("Lee")),
+        true,
+      );
+
+      assert.equal(parseDeliveredTurnContext({ promptsSinceInstructions: 7 })?.promptsSinceInstructions, 7);
+      assert.equal(parseDeliveredTurnContext({ promptsSinceInstructions: 0 }), null);
+      assert.equal(parseDeliveredTurnContext({ promptsSinceInstructions: 1.5 }), null);
+
+      const shared = `${SHARED_COMPUTERS_START}\nmac-mini: ready\n</openbot_shared_computers>`;
+      resumed.noteSteer("t1", [{ type: "text", text: `${shared}\nhello` }]);
+      assert.deepEqual(resumed.take("t1", { openBotSharedComputers: shared }, false), []);
     },
   },
 ];
