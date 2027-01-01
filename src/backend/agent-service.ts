@@ -3480,6 +3480,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
           this.channels.requeueForLimit(deliveryId, continueWork, backupWait),
         blockedBackups: (agentId) => this.#retryBlockedBackups(agentId, null),
         mayFailOver: (agentId) => this.#mayFailOver(agentId),
+        startsDuringAccountCheck: (agent) =>
+          this.#keepsPinnedAccount(agent) && this.#accountCheckRuns(agentModelChoice(agent), agent.id),
+        poolHasOtherAccount: (agentId) => this.#poolHasOtherAccount(agentId),
         mayContinueOnBackup: (agentId) => this.#mayContinueStoppedWork(agentId),
         runAgent: (agent, taskId, laneId) => this.#laneRunAgent(agent, taskId, laneId),
         continuedBatch: (deliveryId) => this.#runners?.continuedBatch(deliveryId) ?? null,
@@ -8445,7 +8448,17 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
   #keepsPinnedAccount(agent: AgentSummary, choice = agentModelChoice(agent)): boolean {
     return (
       agent.pinnedAccountId === (choice.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID) &&
-      this.#usageLimitReady(choice, agent.id)
+      (this.#usageLimitReady(choice, agent.id) || this.#accountCheckRuns(choice, agent.id))
+    );
+  }
+
+  #accountCheckRuns(choice: AgentModelChoice, agentId: string): boolean {
+    const account = this.#addedAccount(choice);
+    return (
+      account?.state === "checking" &&
+      !this.#providers.accountRemoving(choice.provider, account.id) &&
+      !this.#usageLimitHolds(choice, agentId) &&
+      !this.#waitsForConnection(choice, agentId)
     );
   }
 
