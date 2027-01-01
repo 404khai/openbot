@@ -38,6 +38,7 @@ import {
   ProviderSettingsConflictError,
   ProviderSignInUnreachableError,
   ProviderStoppedError,
+  ProviderToolsNotLoadedError,
   ProviderTurnActiveError,
   RetryableSessionSetupError,
 } from "../agent-client";
@@ -288,6 +289,7 @@ interface ShownTaskMessages {
 interface StartAttempt {
   readonly startedAt: number;
   readonly mcpServerWaitEnded: Deferred.Deferred<void>;
+  forgetToolWait?: (() => void) | undefined;
   ended: boolean;
 }
 
@@ -1264,8 +1266,6 @@ export class DrainScheduler {
   endStarts(deliveryIds: readonly string[]): Effect.Effect<void, DeliveryStartFailed> | undefined {
     const lanes = new Set<string>();
     for (const id of deliveryIds) {
-      const attempt = this.#startAttempts.get(id);
-      if (attempt) Deferred.doneUnsafe(attempt.mcpServerWaitEnded, Effect.void);
       const agentId = this.#mailbox.getDelivery(id)?.delivery.recipientAgentId;
       if (agentId) lanes.add(laneKey({ agentId, taskId: this.#mailbox.laneIdForDelivery(id) }));
     }
@@ -1273,7 +1273,18 @@ export class DrainScheduler {
       const completion = this.#drainTasks.get(key);
       return completion ? [Deferred.await(completion)] : [];
     });
+    const attempts = deliveryIds.flatMap((id) => this.#startAttempts.get(id) ?? []);
+    if (attempts.length > 0) this.#mailbox.holdStopped(deliveryIds);
+    for (const attempt of attempts) Deferred.doneUnsafe(attempt.mcpServerWaitEnded, Effect.void);
     return completions.length > 0 ? Effect.all(completions, { discard: true }) : undefined;
+  }
+
+  releaseStarts(deliveryIds: readonly string[]): void {
+    this.#mailbox.releaseStopped(deliveryIds);
+    for (const id of deliveryIds) {
+      const delivery = this.#mailbox.getDelivery(id)?.delivery;
+      if (delivery?.status === "queued") this.scheduleDrain(delivery.recipientAgentId);
+    }
   }
 
   taskFor(agentId: string): Effect.Effect<void, DeliveryStartFailed> | undefined {
@@ -1736,6 +1747,11 @@ export class DrainScheduler {
         this.#mailboxSync.emitQueue(agent.id);
         return;
       }
+      attempt.forgetToolWait = client.endToolWaitWith?.(
+        agent.id,
+        execution?.threadId ?? agent.threadId,
+        attempt.mcpServerWaitEnded,
+      );
       if (taskThreadId) this.#conversation.registerTaskThread(agent.id, taskThreadId);
       const channelId = laneChannelId(laneId);
       if (channelDelivery && channelId !== null && execution)
@@ -2399,6 +2415,11 @@ export class DrainScheduler {
             if (ref) this.#hooks.reminderFailed(ref);
             return;
           }
+          if (error instanceof ProviderToolsNotLoadedError && Deferred.isDoneUnsafe(attempt.mcpServerWaitEnded)) {
+            for (const item of batch) yield* this.#mailbox.restoreQueued(item.delivery.id).pipe(toDeliveryStartFailed);
+            this.#mailboxSync.emitQueue(delivery.recipientAgentId);
+            return;
+          }
           const busyBeforeRequest =
             requestedThreadId === null &&
             isDatabaseBusy(error) &&
@@ -2831,6 +2852,7 @@ export class DrainScheduler {
             attempt,
           );
           attempt.ended = true;
+          attempt.forgetToolWait?.();
           this.#hooks.startEnded(delivery.recipientAgentId, ids);
           if (unstarted.length > 0 && !this.#hooks.isStopping())
             yield* Effect.forkDetach(
