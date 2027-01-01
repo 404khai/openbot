@@ -27,7 +27,7 @@ import type {
   BrowserVisibilityInput,
 } from "@openbot/contracts/ipc";
 import { isHttpSignInOrigin } from "@openbot/contracts/local-network-host";
-import { decodeURIComponentSafely, isNumber, isString } from "@openbot/contracts/runtime-values";
+import { decodeURIComponentSafely, isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import type { BrowserSignInStorage } from "@openbot/contracts/team-protocol/browser-sign-in-storage-v1";
 import {
   type BrowserSignInCookie,
@@ -4859,6 +4859,8 @@ export class BrowserHost {
         yield* this.#requireTab(tabId);
         const crashesAtStart = this.#tabs.get(tabId)?.crashes ?? 0;
         const crashed = () => (this.#tabs.get(tabId)?.crashes ?? 0) !== crashesAtStart;
+        let didMutate = false;
+        let latestSnapshot: BrowserSnapshot | undefined;
         let evaluatedWhileLoading = false;
         const noteEvaluation = (step: BrowserStep, outcome: BrowserStepOutcome) => {
           if (step.action === "evaluate" && outcome.status === "ok" && this.#tabStillLoading(tabId))
@@ -4873,11 +4875,20 @@ export class BrowserHost {
           script: args.script,
           timeoutMs: args.timeoutMs ?? BROWSER_SCRIPT_DEFAULT_TIMEOUT_MS,
           maxSteps: BROWSER_SCRIPT_MAX_STEPS,
-          runStep: (step) =>
-            crashed()
+          onSleep: () => {
+            didMutate = true;
+            latestSnapshot = undefined;
+          },
+          runStep: (step) => {
+            if (step.action === "evaluate" || step.action === "wait_for" || !READING_STEPS.has(step.action))
+              didMutate = true;
+            latestSnapshot = undefined;
+            return crashed()
               ? Effect.succeed<BrowserStepOutcome>({ status: "page_crashed" })
               : Effect.raceFirst(
-                  this.#runStep(params, tabId, step, hooks).pipe(
+                  this.#runStep(params, tabId, step, hooks, (read) => {
+                    latestSnapshot = read;
+                  }).pipe(
                     Effect.tap((outcome) =>
                       Effect.sync(() => {
                         noteEvaluation(step, outcome);
@@ -4887,7 +4898,8 @@ export class BrowserHost {
                     Effect.map((outcome): BrowserStepOutcome => (crashed() ? { status: "page_crashed" } : outcome)),
                   ),
                   this.#rendererGone(tabId),
-                ),
+                );
+          },
           currentUrl: () => {
             const tab = this.#tabs.get(tabId);
             return tab && !tab.contents.isDestroyed() ? tab.engine.scrubText(currentTabUrl(tab)) : undefined;
@@ -4904,22 +4916,42 @@ export class BrowserHost {
                 ),
               }
             : run;
-        let snapshot: BrowserSnapshot | undefined;
-        let snapshotError: string | undefined;
-        if (
+        const wantsFinalSnapshot =
           args.finalSnapshot !== false &&
           !crashKept &&
           run.status !== "user_control" &&
           run.status !== "tab_closed" &&
-          run.status !== "dialog"
-        ) {
-          const read = yield* Effect.result(this.#finalStepsSnapshot(params, tabId));
-          if (Result.isSuccess(read)) snapshot = read.success;
-          else {
-            const error = read.failure.cause;
-            if (error instanceof BrowserUserControlHeld)
-              result = { ...run, status: "user_control", error: BROWSER_SCRIPT_USER_CONTROL_ERROR };
-            else snapshotError = redactText(error instanceof Error ? error.message : String(error));
+          run.status !== "dialog";
+        const heldByUser = wantsFinalSnapshot && this.#userControlTabIds.has(tabId);
+        if (heldByUser) result = { ...run, status: "user_control", error: BROWSER_SCRIPT_USER_CONTROL_ERROR };
+        const boundedValue = boundedScriptValue(result.value);
+        const returnedSnapshot =
+          latestSnapshot !== undefined &&
+          run.status === "completed" &&
+          boundedValue.valueCut === undefined &&
+          isDynamicRecord(run.value) &&
+          run.value.tabId === tabId &&
+          run.value.revision === latestSnapshot.revision &&
+          Array.isArray(run.value.elements);
+        const skipDefaultFinalSnapshot =
+          args.finalSnapshot === undefined &&
+          run.status === "completed" &&
+          boundedValue.valueCut === undefined &&
+          (returnedSnapshot || (run.steps > 0 && !didMutate && run.value !== undefined));
+        let snapshot: BrowserSnapshot | undefined;
+        let snapshotError: string | undefined;
+        if (wantsFinalSnapshot && !heldByUser && !skipDefaultFinalSnapshot) {
+          if (args.finalSnapshot === undefined && run.status === "completed" && latestSnapshot !== undefined) {
+            snapshot = latestSnapshot;
+          } else {
+            const read = yield* Effect.result(this.#finalStepsSnapshot(params, tabId));
+            if (Result.isSuccess(read)) snapshot = read.success;
+            else {
+              const error = read.failure.cause;
+              if (error instanceof BrowserUserControlHeld)
+                result = { ...run, status: "user_control", error: BROWSER_SCRIPT_USER_CONTROL_ERROR };
+              else snapshotError = redactText(error instanceof Error ? error.message : String(error));
+            }
           }
         }
         const tab = snapshot || (result.status === "completed" && !snapshotError) ? undefined : this.#tabs.get(tabId);
@@ -4928,7 +4960,7 @@ export class BrowserHost {
             ...snapshotTextResult(this.#snapshotReader(params), {
               tabId,
               ...result,
-              ...boundedScriptValue(result.value),
+              ...boundedValue,
               ...(result.error === undefined ? {} : { error: redactText(result.error) }),
               ...(snapshotError === undefined ? {} : { snapshotError }),
               ...(tab && !tab.contents.isDestroyed() ? { url: tab.engine.scrubText(currentTabUrl(tab)) } : {}),
@@ -5433,6 +5465,7 @@ export class BrowserHost {
     tabId: string,
     step: BrowserStep,
     hooks: BrowserDynamicToolHooks,
+    onSnapshot?: (snapshot: BrowserSnapshot) => void,
   ): Effect.fn.Return<BrowserStepOutcome> {
     let dispatched = false;
     const onDispatched = () => {
@@ -5467,13 +5500,13 @@ export class BrowserHost {
         case "sleep":
           yield* Effect.sleep(step.ms);
           return { status: "ok" };
-        case "snapshot":
-          return {
-            status: "ok",
-            value: yield* this.#enqueue(tabId, (tab, keepQueueBlocked) =>
-              readTabSnapshot(tab, tab.revision + 1, keepQueueBlocked).pipe(Effect.map((read) => read.snapshot)),
-            ),
-          };
+        case "snapshot": {
+          const snapshot = yield* this.#enqueue(tabId, (tab, keepQueueBlocked) =>
+            readTabSnapshot(tab, tab.revision + 1, keepQueueBlocked).pipe(Effect.map((read) => read.snapshot)),
+          );
+          onSnapshot?.(snapshot);
+          return { status: "ok", value: snapshot };
+        }
         case "click": {
           const { action, ...args } = step;
           return actionResult(

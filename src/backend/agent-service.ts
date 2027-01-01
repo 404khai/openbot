@@ -5887,6 +5887,13 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
         {
           accountId: agent.providerAccountId,
           cancelled: () => this.#stopping,
+          hooks: sideSessionUsageObserver(
+            "side-question",
+            this.#store.database.usage,
+            agent.id,
+            agent.provider,
+            model.id,
+          ),
           promptCache: true,
         },
       )
