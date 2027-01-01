@@ -1075,6 +1075,7 @@ interface SelfStartedOrigins {
   origins: readonly string[];
   startedAt: string;
   state: "open" | "completed" | "stopped";
+  unknownOrigin: boolean;
 }
 
 interface OpenTool {
@@ -4073,6 +4074,22 @@ export class TurnLifecycle {
     return found.every((requests) => requests.length > 0) ? found.flat() : [];
   }
 
+  requestsBehindBackgroundWork(agentId: string, turnId: string): DeliveryContext[] | null {
+    const running = this.#runningTurns.get(turnId);
+    if (!running || !this.selfStartedTurn(turnId)) return null;
+    if (running.continues.length === 0) return [];
+    const turns = new Set([...running.reports.values(), ...running.continues]);
+    const requests: DeliveryContext[] = [];
+    for (const turn of turns) {
+      const found = this.#mailbox.completedDeliveriesOfTurn(agentId, turn);
+      const selfStarted = this.#selfStartedOrigins.get(turn);
+      if (selfStarted ? selfStarted.state === "stopped" || selfStarted.unknownOrigin : found.length === 0) return [];
+      requests.push(...found);
+      for (const origin of selfStarted?.origins ?? []) turns.add(origin);
+    }
+    return requests;
+  }
+
   #requestsBehindTurn(agentId: string, turnId: string): { requests: DeliveryContext[]; turns: string[] } {
     const requests: DeliveryContext[] = [];
     const turns = new Set<string>();
@@ -4096,11 +4113,10 @@ export class TurnLifecycle {
     return origin && this.#hooks.isRoutineThread(this.#conversation.publicThreadId(agentId, threadId)) ? origin : null;
   }
 
-  #noteSelfStartedOrigins(turnId: string, origins: readonly string[]): void {
+  #noteSelfStartedOrigins(turnId: string, origins: readonly string[], unknownOrigin: boolean): void {
     const startedAt = this.#selfStartedOrigins.get(turnId)?.startedAt ?? new Date().toISOString();
     this.#selfStartedOrigins.delete(turnId);
-    if (origins.length === 0) return;
-    this.#selfStartedOrigins.set(turnId, { origins, startedAt, state: "open" });
+    this.#selfStartedOrigins.set(turnId, { origins, startedAt, state: "open", unknownOrigin });
     for (const oldest of this.#selfStartedOrigins.keys()) {
       if (this.#selfStartedOrigins.size <= SELF_STARTED_ORIGIN_LIMIT) break;
       this.#selfStartedOrigins.delete(oldest);
@@ -4110,15 +4126,17 @@ export class TurnLifecycle {
   selfStartedAfter(turnIds: ReadonlySet<string>): { turnId: string; startedAt: string }[] {
     const known = new Set(turnIds);
     return [...this.#selfStartedOrigins].flatMap(([turnId, { origins, startedAt, state }]) => {
-      if (state === "stopped" || !origins.every((origin) => known.has(origin))) return [];
+      if (state === "stopped" || !origins.length || !origins.every((origin) => known.has(origin))) return [];
       known.add(turnId);
       return [{ turnId, startedAt }];
     });
   }
 
   selfStartedTurnOpen(turnId: string): boolean {
+    const selfStarted = this.#selfStartedOrigins.get(turnId);
     return (
-      this.#selfStartedOrigins.get(turnId)?.state === "open" &&
+      selfStarted?.state === "open" &&
+      selfStarted.origins.length > 0 &&
       (this.#runningTurns.has(turnId) || this.#completingTurns.has(turnId))
     );
   }
@@ -4619,7 +4637,8 @@ export class TurnLifecycle {
         this.#unreadReports.delete(reportsKey);
         const started = this.#runningTurns.get(turnId);
         if (started && reports && unprompted) started.reports = reports;
-        if (started?.unprompted) this.#noteSelfStartedOrigins(turnId, started.continues);
+        if (started?.unprompted)
+          this.#noteSelfStartedOrigins(turnId, started.continues, started.continues.length === 0);
         const snapshot = this.#conversation.ensureSnapshot(agentId, publicThreadId);
         snapshot.activeTurnId = turnId;
         if (laneId === null || laneId === MESSAGING_LANE) {
@@ -5070,8 +5089,11 @@ export class TurnLifecycle {
         if (origin !== null && report !== null && running.continues.length > 0)
           running.taskReports.set(origin, [...(running.taskReports.get(origin) ?? []), report]);
         else if (running.continues.length === 0) running.taskReports.clear();
-        if (origin !== null)
-          this.#noteSelfStartedOrigins(turnId, [...(this.#selfStartedOrigins.get(turnId)?.origins ?? []), origin]);
+        this.#noteSelfStartedOrigins(
+          turnId,
+          [...(this.#selfStartedOrigins.get(turnId)?.origins ?? []), ...(origin === null ? [] : [origin])],
+          running.continues.length === 0,
+        );
         return;
       }
       case "openbot/unread-steers": {
