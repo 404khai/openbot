@@ -897,6 +897,8 @@ export interface AgentServiceOptions {
   saveProviderUse?: (provider: AgentProvider, on: boolean) => Effect.Effect<void, AgentLifecycleFailed>;
   installedCliProviders?: readonly AgentProvider[];
   saveInstalledCliChoice?: (provider: AgentProvider, installed: boolean) => Effect.Effect<void, AgentLifecycleFailed>;
+  codexWithoutToolHost?: readonly string[];
+  saveCodexWithoutToolHost?: (identities: readonly string[]) => Effect.Effect<void, AgentLifecycleFailed>;
   localSkillTools?: (() => LocalSkillTools) | undefined;
   reviewSkills?: ((agentId: string) => Effect.Effect<readonly ReviewSkill[], unknown>) | undefined;
   geminiLiveKey?: (() => string | null) | undefined;
@@ -1930,6 +1932,9 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
       installedCliProviders: options.installedCliProviders ?? [],
       saveInstalledCliChoice: (provider, installed) =>
         (options.saveInstalledCliChoice?.(provider, installed) ?? Effect.void).pipe(toProviderOperationFailed),
+      codexWithoutToolHost: options.codexWithoutToolHost ?? [],
+      saveCodexWithoutToolHost: (identities) =>
+        (options.saveCodexWithoutToolHost?.(identities) ?? Effect.void).pipe(toProviderOperationFailed),
       conversation: this.#conversation,
       hooks: {
         bindClient: (client) => {
@@ -10527,6 +10532,7 @@ export class AgentService extends EventEmitter<AgentServiceEvents> {
 
   restartProvider(provider: AgentProvider): Effect.Effect<AgentStatus, AgentLifecycleFailed> {
     this.#delegatedSubagents.evictProvider(provider);
+    if (provider === "codex") this.#providers.checkInstalledCodexAgain();
     return this.#providers.restartProviderWhenIdle(provider).pipe(toLifecycleFailed("restartProvider"));
   }
 
