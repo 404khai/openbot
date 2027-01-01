@@ -1940,6 +1940,160 @@ const CASES: readonly CheckCase[] = [
       assert.deepEqual(resumed.take("t1", { openBotSharedComputers: shared }, false), []);
     },
   },
+  {
+    name: "memoryReviewPrompt omits memories and operations when memory is disabled",
+    run: () => {
+      const prompt = memoryReviewPrompt(
+        BASE_AGENT,
+        { epoch: 0, memories: [], limit: 0, essentialBytes: 0 },
+        [
+          {
+            id: "m1",
+            turnId: "t1",
+            author: "user",
+            status: "completed",
+            text: "Always format deploy reports as a 3-row markdown table.",
+            createdAt: "2027-01-01T10:00:00.000Z",
+          },
+        ],
+        { skills: [], earlierSuggestions: [], automatic: false, canCreate: true },
+        [],
+        false,
+      );
+      assert.equal(prompt.includes("<memories>"), false);
+      assert.equal(prompt.includes('"operations"'), false);
+      assert.equal(prompt.includes("Do not add a memory"), false);
+      assert.equal(prompt.includes('"skill"'), true);
+    },
+  },
+  {
+    name: "withBoundedTools preserves constraints and referenced $id while capping multi-image replies gracefully",
+    run: () => {
+      const rawTools = {
+        result: {
+          tools: [
+            {
+              name: "create_issue",
+              description: "Create an issue.",
+              outputSchema: { type: "object", properties: { id: { type: "number" } } },
+              inputSchema: {
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                $id: "https://example.com/issue.json",
+                title: "IssueInput",
+                type: "object",
+                additionalProperties: true,
+                definitions: {
+                  tag: { type: "string", minLength: 2, examples: ["bug"] },
+                },
+                properties: {
+                  limit: { type: "integer", minimum: 1, maximum: 100, title: "Limit" },
+                  kind: { oneOf: [{ const: "bug", title: "Bug report" }] },
+                  tag: { $ref: "#/definitions/tag" },
+                },
+                required: ["limit"],
+              },
+            },
+          ],
+        },
+      };
+      const bounded = withBoundedTools(rawTools, false);
+      const tool = bounded.result.tools[0];
+      assert.ok(isDynamicRecord(tool));
+      assert.equal("outputSchema" in tool, false);
+      assert.ok(isDynamicRecord(tool.inputSchema));
+      const schema = tool.inputSchema;
+      assert.equal("$schema" in schema, false);
+      assert.equal("title" in schema, false);
+      assert.equal("additionalProperties" in schema, false);
+      assert.equal(schema.$id, "https://example.com/issue.json");
+      assert.ok(isDynamicRecord(schema.properties));
+      assert.ok(isDynamicRecord(schema.properties.limit));
+      const limitProp = schema.properties.limit;
+      assert.equal(limitProp.minimum, 1);
+      assert.equal(limitProp.maximum, 100);
+      assert.equal("title" in limitProp, false);
+      assert.ok(isDynamicRecord(schema.properties.kind) && Array.isArray(schema.properties.kind.oneOf));
+      assert.equal(
+        isDynamicRecord(schema.properties.kind.oneOf[0]) && schema.properties.kind.oneOf[0].title,
+        "Bug report",
+      );
+
+      const pager = new McpResultPages();
+      const bigPadding = "x".repeat(20_000);
+      const unsafeIntReply: CallToolResult = {
+        content: [{ type: "text", text: `{"id": 1234567890123456789, "body": "${bigPadding}"}` }],
+        structuredContent: { id: 1234567890123456800, body: bigPadding },
+      };
+      const pagedUnsafe = pager.first(unsafeIntReply, "scope-unsafe-int", false);
+      const cursorNote = pagedUnsafe.content.find(
+        (block) => block.type === "text" && /[a-f0-9-]{36}\.[1-9]\d*/u.test(block.text),
+      );
+      const cursorMatch = cursorNote?.type === "text" ? /[a-f0-9-]{36}\.[1-9]\d*/u.exec(cursorNote.text) : null;
+      assert.ok(cursorMatch);
+      const secondPage = pager.read(cursorMatch[0], "scope-unsafe-int");
+      assert.equal(
+        secondPage.content.some((block) => block.type === "text" && block.text.includes("1234567890123456789")),
+        true,
+      );
+      const safeDupReply: CallToolResult = {
+        content: [{ type: "text", text: `{\n  "id": 42,\n  "body": "${bigPadding}"\n}` }],
+        structuredContent: { id: 42, body: bigPadding },
+      };
+      const deduped = pager.first(safeDupReply, "scope-safe-dup", false);
+      assert.equal(deduped.structuredContent, undefined);
+      assert.equal(
+        deduped.content.some((block) => block.type === "text" && /[a-f0-9-]{36}\.[1-9]\d*/u.test(block.text)),
+        false,
+      );
+
+      const bigImage = "A".repeat(3_500_000);
+      const multiImage: CallToolResult = {
+        content: [
+          { type: "text", text: "Captured screens." },
+          { type: "image", mimeType: "image/jpeg", data: bigImage },
+          { type: "image", mimeType: "image/jpeg", data: bigImage },
+          { type: "image", mimeType: "image/jpeg", data: bigImage },
+          { type: "image", mimeType: "image/jpeg", data: bigImage },
+        ],
+      };
+      const firstPage = pager.first(multiImage, "scope-img", false);
+      assert.equal(firstPage.isError, undefined);
+      assert.equal(
+        firstPage.content.some((block) => block.type === "image"),
+        true,
+      );
+      const truncatedMessage = pager.boundMessage(
+        { jsonrpc: "2.0", id: 1, result: multiImage },
+        "scope-img-no-cursor",
+        false,
+      );
+      const truncated = truncatedMessage.result;
+      assert.equal("isError" in truncated ? truncated.isError : undefined, undefined);
+      assert.equal(
+        truncated.content.some((block) => block.type === "text" && block.text.includes("omitted 3 additional media")),
+        true,
+      );
+    },
+  },
+  {
+    name: "discoverTools normalizes Claude search inputs, notes omitted queries past 10, and omits empty describe guidance",
+    run: () => {
+      const normalized = discoverTools(
+        toolCallParams("tool_search", { max_results: 20, query: "select:create_routine,send_email" }),
+        "claude",
+      );
+      assert.ok(normalized.tools.length > 0 && normalized.tools.length <= 10);
+      const many = discoverTools(
+        toolCallParams("tool_search", {
+          queries: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "extra_one", "extra_two"],
+        }),
+        "claude",
+      );
+      assert.equal("note" in many && typeof many.note === "string" && many.note.includes("extra_one"), true);
+      const described = discoverTools(toolCallParams("tool_describe", { name: "openbot.channel_history" }), "claude");
+      assert.equal("guidance" in described, false);
+    },
+  },
 ];
 
 let passed = 0;
