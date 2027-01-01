@@ -1663,6 +1663,19 @@ export class ProviderRuntime implements ProviderPort {
     return yield* this.#refreshModelCatalog().pipe(Effect.tap(() => Effect.sync(() => this.#setStatus({}))));
   }).bind(this);
 
+  readonly confirmSavedModels = Effect.fn("ProviderRuntime.confirmSavedModels")(function* (
+    this: ProviderRuntime,
+    provider: AgentProvider,
+  ) {
+    const client = this.#clients.get(provider);
+    const refresh = client?.savedModelsRefresh?.();
+    if (!client || !refresh) return true;
+    if (!(yield* refresh) || this.#clients.get(provider) !== client) return false;
+    const listed = yield* this.#modelCatalog.relist(provider, { quiet: true });
+    if (listed) this.#setStatus({});
+    return listed;
+  }).bind(this);
+
   readonly listProviderModels = Effect.fn("ProviderRuntime.listProviderModels")(function* (
     this: ProviderRuntime,
     provider: AgentProvider,
@@ -3853,6 +3866,10 @@ export class ProviderRuntime implements ProviderPort {
   listedAccountModels(provider: AgentProvider, accountId: string | undefined): AgentModelOption[] | null {
     if (this.#off.has(provider)) return [];
     return this.#providerAccounts?.listedModels(provider, accountId) ?? [];
+  }
+
+  accountWaitsForSavedList(accountId: string): boolean {
+    return this.#providerAccounts?.waitsForSavedList(accountId) ?? false;
   }
 
   agentListedAccountModels(accountId: string): boolean {
@@ -7602,9 +7619,16 @@ export class ProviderRuntime implements ProviderPort {
     if (!mayRead()) return false;
     const program = this.#programOnDisk(provider);
     const result = yield* Effect.result(
-      this.#withShortLivedClient(provider, cli, (client) =>
-        this.#modelCatalog.read(client, requireProviderDriver(provider).catalog, this.#requestTimeoutMs),
-      ),
+      this.#withShortLivedClient(provider, cli, (client) => {
+        const read = this.#modelCatalog.read(client, requireProviderDriver(provider).catalog, this.#requestTimeoutMs);
+        return read.pipe(
+          Effect.flatMap((first) => {
+            const refresh = client.savedModelsRefresh?.();
+            if (!refresh) return Effect.succeed(first);
+            return refresh.pipe(Effect.flatMap((refreshed) => (refreshed ? read : Effect.succeed(first))));
+          }),
+        );
+      }),
     );
     if (Result.isFailure(result)) logger.warn("A stopped provider did not list its models.", { provider });
     if (Result.isFailure(result) || !result.success.listed || !mayRead()) return false;

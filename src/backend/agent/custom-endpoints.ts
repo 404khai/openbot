@@ -505,6 +505,12 @@ export class CustomEndpoints {
 
   #missingModel(agent: AgentSummary, provider: AgentProvider, models: readonly AgentModelOption[]): boolean {
     if (agent.provider !== provider) return false;
+    const accountId = agent.providerAccountId ?? "";
+    if (
+      this.#providers.accountWaitsForSavedList(accountId) &&
+      !this.#hooks.offersNoMoreTo({ provider, accountId, model: agent.model }, agent.id)
+    )
+      return false;
     const listed = this.#agentModels(provider, agent, models);
     if (listed === null || listed.some(({ id }) => id === agent.model)) return false;
     return this.#pendingMove(agent) === null;

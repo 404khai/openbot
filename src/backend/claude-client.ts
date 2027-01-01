@@ -179,6 +179,7 @@ import {
   claudeRemembersSignIn,
   findClaudeConfigFolderProblem,
   readClaudeSavedKeySignIn,
+  readClaudeSavedModelsFile,
   readClaudeStoredSignIn,
 } from "./claude-stored-sign-in";
 import { ClaudeTaskNoticeFilter, withoutClaudeTaskNotices } from "./claude-task-notice";
@@ -400,6 +401,8 @@ const CLAUDE_GATEWAY_LIST_MS = 3_000;
 const CLAUDE_GATEWAY_LIST_MAX_MS = 60_000;
 const CLAUDE_GATEWAY_LIST_SAVE_MS = 500;
 const CLAUDE_LATE_LIST_KEEP_MS = 60_000;
+const CLAUDE_SAVED_MODELS_REFRESH_MS = 10_000;
+const CLAUDE_SAVED_MODELS_CHECK_MS = 250;
 export const CLAUDE_MODELS_LISTED = "openbot/claudeModels/listed";
 
 function claudeGatewayListWaitMs(environment: DynamicRecord): number {
@@ -1273,6 +1276,17 @@ export const readClaudeSettingsFile = Effect.fn("readClaudeSettingsFile")(functi
   return record;
 });
 
+const decodeClaudeSavedModels = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ staleAt: Schema.Finite })),
+);
+
+const readClaudeSavedModelsAge = Effect.fn("readClaudeSavedModelsAge")(function* (file: string) {
+  const text = yield* Effect.tryPromise(() => readFile(file, "utf8")).pipe(Effect.option);
+  const saved = Option.flatMap(text, decodeClaudeSavedModels);
+  if (Option.isNone(saved)) return null;
+  return saved.value.staleAt <= Date.now() ? "old" : "fresh";
+});
+
 interface ClaudeHomeSetup {
   readonly hooks: DynamicRecord | null;
   readonly plugins: SdkPluginConfig[];
@@ -1466,6 +1480,9 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   #modelSdkValues: ReadonlyMap<string, string> = new Map();
   #lateModels: { models: unknown[]; listedAt: number } | null = null;
   #lateModelsWaitMs = 0;
+  #savedModelsRefresh: Deferred.Deferred<boolean> | null = null;
+  #savedModelsRefreshFailed = false;
+  #refreshedModels: { models: unknown[]; listedAt: number } | null = null;
   readonly #restrictedModels = new WeakMap<ThreadRuntime, Set<string>>();
   readonly #turnContext: TurnContext;
   readonly #threadResumes = new Map<string, Deferred.Deferred<void, ProviderClientOperationError>>();
@@ -1657,6 +1674,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const cause = this.#running ? "clientStopped" : "exit";
     this.#running = false;
     this.#lateModels = null;
+    this.#refreshedModels = null;
+    this.#savedModelsRefreshFailed = false;
     for (const threadId of this.#lostWork.keys()) this.#keepUntoldLostWork(threadId);
     this.#lostWork.clear();
     this.#lostWorkWakes.clear();
@@ -2506,6 +2525,56 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     return this.#lateModelsWaitMs;
   }
 
+  savedModelsRefresh(): Effect.Effect<boolean> | null {
+    if (this.#savedModelsRefresh) return Deferred.await(this.#savedModelsRefresh);
+    return this.#savedModelsRefreshFailed ? Effect.succeed(false) : null;
+  }
+
+  #followSavedModels(shown: unknown[], file: string): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      const refresh = Deferred.makeUnsafe<boolean>();
+      this.#savedModelsRefresh = refresh;
+      return this.#readRefreshedModels(shown, file).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            queryLogger.warn("Claude did not list its models again after a refresh.", { error: error.cause });
+            return false;
+          }),
+        ),
+        Effect.onExit((exit) =>
+          Effect.suspend(() => {
+            const refreshed = Exit.isSuccess(exit) && exit.value;
+            this.#savedModelsRefresh = null;
+            this.#savedModelsRefreshFailed = !refreshed;
+            return Deferred.succeed(refresh, refreshed);
+          }),
+        ),
+        Effect.asVoid,
+      );
+    });
+  }
+
+  readonly #readRefreshedModels = Effect.fn("ClaudeAgentClient.readRefreshedModels")(function* (
+    this: ClaudeAgentClient,
+    shown: unknown[],
+    file: string,
+  ): Effect.fn.Return<boolean, ProviderClientOperationError> {
+    let waitedMs = 0;
+    while ((yield* readClaudeSavedModelsAge(file)) !== "fresh") {
+      if (waitedMs >= CLAUDE_SAVED_MODELS_REFRESH_MS) return false;
+      yield* Effect.sleep(CLAUDE_SAVED_MODELS_CHECK_MS);
+      waitedMs += CLAUDE_SAVED_MODELS_CHECK_MS;
+    }
+    const { models } = yield* this.#readModelsEffect(this.#requestTimeoutMs, true).pipe(Effect.scoped);
+    if (models.length === 0) return false;
+    const listedAt = Date.now();
+    this.#refreshedModels = { models, listedAt };
+    if (isDeepStrictEqual(models, shown)) return true;
+    this.#lateModels = { models, listedAt };
+    this.emit("notification", { method: CLAUDE_MODELS_LISTED, params: {} });
+    return true;
+  });
+
   readonly #gatewayListWaitMs = Effect.fn("ClaudeAgentClient.gatewayListWaitMs")(function* (
     this: ClaudeAgentClient,
     environment: Options["env"],
@@ -2534,6 +2603,7 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   readonly #readModelsEffect = Effect.fn("ClaudeAgentClient.readModels")(function* (
     this: ClaudeAgentClient,
     timeoutMs: number | undefined,
+    afterRefresh = false,
   ): Effect.fn.Return<
     { models: unknown[]; late: Effect.Effect<void> | null },
     ProviderClientOperationError,
@@ -2541,6 +2611,10 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
   > {
     const stderr = new ClaudeStderrTail(this.#sdkLaunch.throughWrapper);
     const options = yield* this.#probeOptionsEffect(stderr);
+    const startedAt = Date.now();
+    const savedModelsFile =
+      afterRefresh || this.onRunner ? null : yield* readClaudeSavedModelsFile(options.env ?? process.env);
+    const savedModelsAge = savedModelsFile ? yield* readClaudeSavedModelsAge(savedModelsFile) : null;
     const input = new AsyncMessageQueue();
     const claudeQuery = yield* Effect.acquireRelease(
       providerSync(() =>
@@ -2602,6 +2676,8 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
           ...(model.supportsFastMode ? { serviceTiers: [{ id: CLAUDE_FAST_SERVICE_TIER, name: "Fast" }] } : {}),
         };
       });
+      const refreshed = this.#refreshedModels;
+      if (!afterRefresh && refreshed && refreshed.listedAt >= startedAt) return refreshed.models;
       this.#modelEffortCapabilities.clear();
       for (const [id, capability] of effortCapabilities) this.#modelEffortCapabilities.set(id, capability);
       this.#modelSdkValues = sdkValues;
@@ -2611,7 +2687,18 @@ export class ClaudeAgentClient extends EventEmitter<ClientEvents> {
     const models = yield* read(() => claudeQuery.supportedModels());
     const waitMs = claudeQuery.reinitialize ? yield* this.#gatewayListWaitMs(options.env) : 0;
     this.#lateModelsWaitMs = waitMs;
-    if (waitMs === 0) return { models, late: null };
+    if (waitMs === 0) {
+      if (!savedModelsFile || savedModelsAge !== "old") {
+        if (!afterRefresh) this.#savedModelsRefreshFailed = false;
+        return { models, late: null };
+      }
+      const onPlan = yield* providerCall(() => claudeQuery.initializationResult?.()).pipe(
+        Effect.map(isClaudePlanSignIn),
+        Effect.orElseSucceed(() => false),
+      );
+      const follows = onPlan && !this.#savedModelsRefresh && this.#refreshedModels?.models !== models;
+      return { models, late: follows ? this.#followSavedModels(models, savedModelsFile) : null };
+    }
     const late = Effect.sleep(waitMs).pipe(
       Effect.andThen(read(async () => (await claudeQuery.reinitialize?.())?.models ?? [])),
       Effect.flatMap((listed) =>
@@ -7266,6 +7353,14 @@ function claudeSignedInEmail(initialization: unknown): string | undefined {
   if (!isDynamicRecord(initialization) || !isDynamicRecord(initialization.account)) return undefined;
   const { email } = initialization.account;
   return isString(email) && email.length > 0 ? email : undefined;
+}
+
+function isClaudePlanSignIn(initialization: unknown): boolean {
+  return (
+    isDynamicRecord(initialization) &&
+    isDynamicRecord(initialization.account) &&
+    isString(initialization.account.subscriptionType)
+  );
 }
 
 function isClaudePlanWithOpus(initialization: unknown): boolean {
