@@ -502,9 +502,9 @@ export class HistoryTools {
       const entry = (taskId: string, threadId: string, record: AgentThreadRecord | null): ThreadEntry => {
         const request = latest(threadId, "user");
         const reply = latest(threadId, "assistant");
-        const messages = [request?.createdAt, reply?.createdAt].filter(
-          (value): value is string => typeof value === "string",
-        );
+        const messages = [request, reply]
+          .map((message) => message?.sentAt ?? message?.createdAt)
+          .filter((value): value is string => typeof value === "string");
         const activity = messages.length > 0 ? messages : record ? [record.updatedAt] : [];
         const kind = !record ? "chat" : record.routineId ? "routine" : record.branch ? "branch" : null;
         const title = record ? excerptText(redact(record.title), REQUEST_EXCERPT) : "Main chat";
@@ -974,7 +974,7 @@ export class HistoryTools {
           turnKey = key;
           turnIsRecent = false;
         }
-        if (message.createdAt < after) {
+        if ((message.sentAt ?? message.createdAt) < after) {
           result.nextCursor = nextCursor(message.id);
           continue;
         }
@@ -1008,7 +1008,7 @@ export class HistoryTools {
         messageId: message.id,
         author: sentTo ? "assistant" : message.author,
         ...(sentTo ? { sentTo, shown: SENT_TO_TEAMMATE_SHOWN } : {}),
-        createdAt: message.createdAt,
+        createdAt: message.sentAt ?? message.createdAt,
         ...(answeredBy ? { answeredBy: { id: answeredBy.id, name: redact(answeredBy.name) } } : {}),
         ...(row.beforeReset ? { beforeNewChat: true as const } : {}),
         ...(stoppedBeforeStart(message)
