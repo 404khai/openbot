@@ -39,6 +39,7 @@ const MINUTE = 60_000;
 
 const { AgentService } = await import("../src/backend/agent-service");
 const { AgentStore } = await import("../src/backend/agent-store");
+const { readUsageReportInWorker } = await import("../src/backend/database/usage-report-reader");
 const { runCauseEffect } = await import("../src/backend/effect-boundary");
 const { MailboxStore } = await import("../src/backend/mailbox-store");
 const { OpenBotDatabase } = await import("../src/backend/openbot-database");
@@ -76,6 +77,12 @@ const answer = (message) => {
     case "plugin/list": return write({ id: message.id, result: { marketplaces: [] } });
     case "config/read": return write({ id: message.id, result: config });
     case "config/batchWrite": return write({ id: message.id, result: {} });
+    case "thread/start": return write({ id: message.id, result: { thread: { id: "thread-pacing" } } });
+    case "turn/start": {
+      write({ id: message.id, result: { turn: { id: "turn-pacing", status: "inProgress" } } });
+      setTimeout(() => write({ method: "turn/completed", params: { threadId: "thread-pacing", turn: { id: "turn-pacing", status: "completed" } } }), 10);
+      return;
+    }
     default:
       return write({ id: message.id, error: { code: -32601, message: "Method not found: " + message.method } });
   }
@@ -199,14 +206,19 @@ async function checkKimi() {
   mkdirSync(kimiState, { recursive: true });
   const requests: string[] = [];
   let hasQuota = true;
+  let windowMinutes: number | null = null;
+  let answerDelayMs = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
       if (url !== "https://kimi.test/coding/v1/usages") throw new Error(`Unexpected request to ${url}.`);
       requests.push(new Headers(init?.headers).get("authorization")?.replace(/^Bearer /u, "") ?? "");
+      if (answerDelayMs) await new Promise((done) => setTimeout(done, answerDelayMs));
       if (!hasQuota) return Response.json({}, { status: 404 });
-      return Response.json({ usage: { limit: 100, used: requests.length } });
+      const resetTime =
+        windowMinutes === null ? undefined : new Date(Date.now() + windowMinutes * MINUTE).toISOString();
+      return Response.json({ usage: { limit: 100, used: requests.length, resetTime } });
     },
     { preconnect: realFetch.preconnect },
   );
@@ -216,7 +228,8 @@ async function checkKimi() {
   let kimi = await useKimi("2.10.1");
   const percent = async () => {
     const usage = await runCauseEffect(kimi.getUsage());
-    return usage.limits.find((limit) => limit.id === "kimi")?.secondary?.usedPercent ?? null;
+    const used = usage.limits.find((limit) => limit.id === "kimi")?.secondary?.usedPercent;
+    return used === undefined ? null : Math.round(used);
   };
   const refresh = async () => (await runCauseEffect(kimi.refreshUsage("kimi"))).failedAccountIds.length > 0;
   try {
@@ -273,13 +286,72 @@ async function checkKimi() {
       passed: true,
     });
 
+    windowMinutes = 30;
+    writeFileSync(signInFile, kimiSignIn("window", 15));
+    skewMs += MINUTE;
+    const beforeReset = await percent();
+    assert.equal(beforeReset, requests.length, "The reading with a near reset is new.");
+    const startsBeforeReset = kimiStarts().length;
+    skewMs += 20 * MINUTE;
+    assert.equal(await percent(), beforeReset, "The reading stays while its window is open.");
+    assert.equal(kimiStarts().length, startsBeforeReset, "A poll starts no process while the window is open.");
+    writeFileSync(renewedSignIn, JSON.stringify({ path: signInFile, text: kimiSignIn("after-reset", 30) }));
+    skewMs += 11 * MINUTE;
+    await percent();
+    await waitFor("the reading after the reset", () => requests.at(-1) === "after-reset");
+    assert.equal(await percent(), requests.length, "The poll after the reset gives a new reading.");
+    assert.equal(kimiStarts().length - startsBeforeReset, 1, "It starts one Kimi process.");
+    report.cases.push({
+      name: "a poll after a window reset lets the Kimi CLI renew an expired token",
+      details: { beforeReset, after: requests.length },
+      passed: true,
+    });
+
+    writeFileSync(renewedSignIn, JSON.stringify({}));
+    const startsWhileRefused: number[] = [];
+    for (const minutes of [31, 1, 4, 5, 5]) {
+      skewMs += minutes * MINUTE;
+      const startsBeforePoll = kimiStarts().length;
+      assert.equal(await percent(), null, "A reading whose window reset goes away when the token is not renewed.");
+      startsWhileRefused.push(kimiStarts().length - startsBeforePoll);
+    }
+    assert.deepEqual(startsWhileRefused, [1, 0, 1, 0, 1], "Each failed renewal doubles the wait before the next one.");
+    writeFileSync(renewedSignIn, JSON.stringify({ path: signInFile, text: kimiSignIn("clicked", 15) }));
+    assert.equal(await refresh(), false, "A refresh by the user right after a failed poll does not wait.");
+    assert.equal(requests.at(-1), "clicked", "It reads with the renewed token.");
+    await rm(renewedSignIn);
+    report.cases.push({
+      name: "a failed renewal after a window reset waits before the next one, but not for the user",
+      details: { startsWhileRefused },
+      passed: true,
+    });
+    windowMinutes = 5;
+    skewMs += 5 * MINUTE;
+    writeFileSync(signInFile, kimiSignIn("slow-answer", 15));
+    await percent();
+    skewMs += 6 * MINUTE;
+    answerDelayMs = 1_500;
+    const slow = await percent();
+    answerDelayMs = 0;
+    assert.equal(slow, requests.length, "A slow answer after a reset with a valid token still gives the new reading.");
+    report.cases.push({
+      name: "a poll after a window reset waits for a slow answer when it has no reading to show",
+      details: { slow },
+      passed: true,
+    });
+    windowMinutes = null;
+    skewMs += 5 * MINUTE;
+    writeFileSync(signInFile, kimiSignIn("no-window", 15));
+    await percent();
+    skewMs += 2 * MINUTE;
+
     const pushed: number[] = [];
     const eventSizes: number[] = [];
     kimi.on("event", (event) => {
       if (event.type !== "usage-changed") return;
       eventSizes.push(event.usage.limits.length);
       const used = event.usage.limits.find((limit) => limit.id === "kimi")?.secondary?.usedPercent;
-      if (used !== undefined) pushed.push(used);
+      if (used !== undefined) pushed.push(Math.round(used));
     });
     const turn = async (agentId: string, text: string) => {
       const receipt = await runCauseEffect(kimi.sendMessage({ agentId, text }));
@@ -355,13 +427,18 @@ async function checkKimi() {
       ["1.52.0", kimiPythonHome],
     ] as const) {
       await runCauseEffect(kimi.stop());
-      writeFileSync(kimiSignInFile(folder), kimiSignIn("old-cli", -1));
+      hasQuota = true;
+      windowMinutes = 5;
+      writeFileSync(kimiSignInFile(folder), kimiSignIn("old-cli", 5));
       kimi = await useKimi(version);
+      assert.equal(await percent(), requests.length, `Kimi ${version} has a reading.`);
       const startsOfOldCli = kimiStarts().length;
+      skewMs += 6 * MINUTE;
+      assert.equal(await percent(), null, `The reading of Kimi ${version} goes away after the window reset.`);
       assert.equal(await refresh(), true, `A refresh with Kimi ${version} says that the usage could not be read.`);
-      assert.equal(kimiStarts().length, startsOfOldCli, `A refresh does not start Kimi ${version}.`);
+      assert.equal(kimiStarts().length, startsOfOldCli, `A poll or a refresh does not start Kimi ${version}.`);
       report.cases.push({
-        name: `a refresh does not start Kimi ${version}, which does not renew its token at the start`,
+        name: `a poll or a refresh does not start Kimi ${version}, which does not renew its token at the start`,
         details: null,
         passed: true,
       });
@@ -509,6 +586,115 @@ try {
     details: { oldPercent, failedAfterChange, changed, newReads: newReads.length },
     passed: true,
   });
+
+  const modelAgent = await runCauseEffect(
+    agents.createAgent({
+      name: "Model Pacing",
+      description: "Checks model-scoped usage caching.",
+      avatarSeed: "model-pacing",
+      avatarHue: null,
+      initialMessage: "Hello.",
+      provider: "codex",
+      model: "gpt-6-luna",
+    }),
+  );
+  const readsBeforeModelCached = reads().length;
+  const cachedModelReads = await Promise.all(
+    Array.from({ length: 5 }, () => runCauseEffect(agents.getUsage(modelAgent.id))),
+  );
+  const secondModelRead = await runCauseEffect(agents.getUsage(modelAgent.id));
+  assert.equal(
+    reads().length - readsBeforeModelCached,
+    0,
+    "Model-scoped reads reuse a fresh Codex reading without extra RPCs.",
+  );
+  assert.ok(
+    cachedModelReads.every((entry) => entry.limits[0]?.primary?.usedPercent === changed.percent) &&
+      secondModelRead.limits[0]?.primary?.usedPercent === changed.percent,
+    "Each cached model-scoped read returns the fresh reading.",
+  );
+  skewMs += 4 * MINUTE + 1_000;
+  const readsBeforeModelConcurrent = reads().length;
+  const concurrentModelReads = await Promise.all(
+    Array.from({ length: 5 }, () => runCauseEffect(agents.getUsage(modelAgent.id))),
+  );
+  assert.equal(
+    reads().length - readsBeforeModelConcurrent,
+    1,
+    "Five concurrent model-scoped reads after TTL expiry coalesce into one RPC.",
+  );
+  assert.ok(
+    concurrentModelReads.every(
+      (entry) =>
+        entry.limits[0]?.primary?.usedPercent === concurrentModelReads[0]?.limits[0]?.primary?.usedPercent &&
+        entry.limits[0]?.primary?.usedPercent !== undefined,
+    ),
+    "Each coalesced model-scoped read returns the same reading.",
+  );
+  report.cases.push({
+    name: "model-scoped usage reads cache within TTL and coalesce concurrent requests",
+    details: {
+      cachedRpcs: readsBeforeModelConcurrent - readsBeforeModelCached,
+      concurrentRpcs: reads().length - readsBeforeModelConcurrent,
+    },
+    passed: true,
+  });
+
+  const versionBeforeUnrelated = database.usage.changeVersion();
+  assert.ok(versionBeforeUnrelated !== null, "Usage change version is readable outside a transaction.");
+  const insertUnrelated = database.connection.prepare(
+    "INSERT INTO orchestration_events (event_id, command_id, aggregate_type, aggregate_id, event_type, occurred_at, payload_json) VALUES (?, ?, 'pacing', 'pacing', 'pacing.tick', ?, '{}')",
+  );
+  for (let index = 0; index < 20; index += 1)
+    insertUnrelated.run(`pacing-ev-${index}`, `pacing-cmd-${index}`, new Date().toISOString());
+  assert.equal(
+    database.usage.changeVersion(),
+    versionBeforeUnrelated,
+    "Unrelated database writes do not invalidate the usage report cache version.",
+  );
+  database.usage.startTurn(modelAgent.id, "sess-pacing", "turn-1", "codex", "gpt-6-luna");
+  const versionAfterTurn = database.usage.changeVersion();
+  assert.notEqual(versionAfterTurn, versionBeforeUnrelated, "Writing usage activity advances the change version.");
+  database.usage.record({
+    agentId: modelAgent.id,
+    sessionId: "sess-pacing",
+    turnId: "turn-1",
+    provider: "codex",
+    model: "gpt-6-luna",
+    counterId: "pacing-counter",
+    tokens: { uncachedInput: 100, cachedInput: 25, cacheCreation: 0, output: 50 },
+    baseline: false,
+    occurredAt: "2026-11-01T12:00:00.000Z",
+  });
+  const versionAfterRecord = database.usage.changeVersion();
+  assert.notEqual(versionAfterRecord, versionAfterTurn, "Writing a usage record advances the change version.");
+  const workerSource = {
+    databasePath: database.path,
+    workerPath: resolve(import.meta.dirname, "../src/backend/database/usage-report-worker.ts"),
+  };
+  const reportInput = { startDate: "2026-11-01", endDate: "2026-11-01", timeZone: "UTC" };
+  const expectedReport = database.usage.readHost(reportInput);
+  const workerReports = await Promise.all(
+    Array.from({ length: 4 }, () => runCauseEffect(readUsageReportInWorker(workerSource, reportInput))),
+  );
+  assert.ok(
+    workerReports.every((entry) => entry.totals.processedTokens === expectedReport.totals.processedTokens),
+    "Pooled and deduplicated worker reads match the direct SQL usage report.",
+  );
+  database.connection.prepare("DELETE FROM agent_usage_records WHERE agent_id = ?").run(modelAgent.id);
+  const versionAfterDelete = database.usage.changeVersion();
+  assert.notEqual(versionAfterDelete, versionAfterRecord, "Direct deletion from usage tables advances the version.");
+  report.cases.push({
+    name: "usage changeVersion ignores unrelated writes and tracks usage mutations",
+    details: {
+      processedTokens: expectedReport.totals.processedTokens,
+      versionBeforeUnrelated,
+      versionAfterRecord,
+      versionAfterDelete,
+    },
+    passed: true,
+  });
+
   await checkKimi();
   report.passed = true;
 } catch (error) {

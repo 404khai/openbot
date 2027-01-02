@@ -1,4 +1,5 @@
 import type {
+  VaultCardAskReason,
   VaultCardBrand,
   VaultCardPayment,
   VaultContactFields,
@@ -121,6 +122,7 @@ export interface VaultItems {
   reload(): Effect.Effect<VaultStatus>;
   apiKeys(agentId: string): VaultAgentKey[];
   sharedApiKeys(): Omit<VaultAgentKey, "own">[];
+  apiKeyAgentIds(): string[];
   hasCards(agentId: string): boolean;
   hasContacts(agentId: string): boolean;
   listForAgent(agentId: string): {
@@ -131,6 +133,7 @@ export interface VaultItems {
   hiddenFromAgent(agentId: string): number;
   cardSecret(cardId: string, agentId: string): VaultCardSecret | null;
   chargeCard(charge: VaultCardCharge): Effect.Effect<boolean, PasswordVaultError>;
+  cardAskReason(charge: Omit<VaultCardCharge, "ownerApproved">): VaultCardAskReason | null;
   holdCardPayment(payment: VaultCardPayment): () => void;
   approveCardFill(cardId: string, page: string, frames: readonly string[]): Effect.Effect<void, PasswordVaultError>;
   save(

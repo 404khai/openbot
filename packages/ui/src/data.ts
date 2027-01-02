@@ -3,6 +3,7 @@ import type { FeedbackOutcome } from "@openbot/contracts/feedback";
 import type { GoogleApp, GoogleAppsStop } from "@openbot/contracts/google-apps-usage";
 import type {
   AgentAccess,
+  AgentAutomationLevel,
   AgentExchangeSummary,
   AgentInstructionsChange,
   AgentModelId,
@@ -24,6 +25,7 @@ import type {
   ConversationReaction,
   ConversationSubagent,
   ConversationTurnTrace,
+  CyberAccessProgram,
   DashboardPageEventAction,
   HostedSiteConversationEvent,
   ImageGenerationInfo,
@@ -65,6 +67,7 @@ export type AgentStep =
 export interface AgentStepsFacts {
   durationMs: number;
   failed: number;
+  failedApps: string[];
   closesTurn: boolean;
 }
 
@@ -74,6 +77,8 @@ export type TraceSpanIcon = "agent" | "thinking" | "text" | "search" | "read" | 
 
 export interface TraceSpan {
   id: string;
+  modelRequests?: number;
+  durationMs?: number | null;
   parentId: string | null;
   name: string;
   detail?: string;
@@ -268,6 +273,7 @@ export interface AgentMessage {
   body: string;
   time: string;
   createdAt?: string;
+  sentAt?: string;
   streaming?: boolean;
   animate?: boolean | undefined;
   itemType?: string | undefined;
@@ -301,6 +307,7 @@ export interface AgentMessage {
   items?: string[];
   itemIds?: string[];
   itemCreatedAt?: string[];
+  itemSentAt?: (string | undefined)[];
   itemStreaming?: boolean[];
   plan?: AgentMessagePlan | undefined;
   subagents?: ConversationSubagent[] | undefined;
@@ -322,6 +329,7 @@ export interface AgentProfile {
   access?: AgentAccess | undefined;
   computerUse?: boolean | undefined;
   allowAutomation?: boolean | undefined;
+  automationLevel?: AgentAutomationLevel | undefined;
   allowNewChat?: boolean | undefined;
   quickAcknowledgement?: boolean | undefined;
   autoContinue?: boolean | undefined;
@@ -331,6 +339,7 @@ export interface AgentProfile {
   browserProfileId?: string | undefined;
   fastMode?: boolean | undefined;
   ultrafast?: boolean | undefined;
+  cyberAccessProgram?: CyberAccessProgram | undefined;
   busyMessageMode?: ClientAgentSummary["busyMessageMode"];
   taskLimit?: ClientAgentSummary["taskLimit"];
   backupModels?: ClientAgentSummary["backupModels"];

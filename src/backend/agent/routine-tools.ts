@@ -8,6 +8,7 @@ import {
   ROUTINE_RUN_PLACES,
   type RoutineLimitPolicy,
   type RoutineMissedPolicy,
+  type RoutineResultDestination,
   type RoutineRunPlace,
   type RoutineSchedule,
 } from "@openbot/contracts/ipc";
@@ -92,6 +93,34 @@ export function routineSavedByTool<Saved extends { trigger: { schedule: RoutineS
     ...(args.limitPolicy === "skip" ? { limitPolicyNote: ONE_TIME_LIMIT_POLICY_NOTE } : {}),
     ...(args.endsAt ? { endsAtNote: ONE_TIME_END_TIME_NOTE } : {}),
   };
+}
+
+const ANSWERS_STAY_NOTE =
+  "answersSentTo null: answers stay in OpenBot, not chat apps. Do not claim otherwise; on create or if expected in a chat app, tell the user they can pick a chat in Send answers to in routine settings (localized; you cannot set it), unless the instruction uses openbot.messaging_post (which would double-post).";
+
+const ANSWERS_PLACE_OFF_NOTE =
+  "answersSentTo with (off): the connection of that chat is off or no longer works, so the answers do not arrive there. They stay in OpenBot until the user turns the connection on, connects it again, or selects another chat in Send answers to. Tell the user.";
+
+export type RoutineAnswerPlace =
+  | (Pick<RoutineResultDestination, "connectionName" | "placeName"> & { app: string; off: boolean })
+  | "openbot";
+
+interface RoutineAnswers {
+  answersSentTo?: string | null;
+}
+
+export function routineAnswersSentTo(place: RoutineAnswerPlace | null): RoutineAnswers {
+  if (!place) return {};
+  if (place === "openbot") return { answersSentTo: null };
+  return { answersSentTo: `${place.app}: ${place.connectionName} · ${place.placeName}${place.off ? " (off)" : ""}` };
+}
+
+export function routineAnswersNote(places: readonly (RoutineAnswerPlace | null)[]): { answersSentToNote?: string } {
+  const notes = [
+    ...(places.includes("openbot") ? [ANSWERS_STAY_NOTE] : []),
+    ...(places.some((place) => place !== null && place !== "openbot" && place.off) ? [ANSWERS_PLACE_OFF_NOTE] : []),
+  ];
+  return notes.length > 0 ? { answersSentToNote: notes.join(" ") } : {};
 }
 
 export function routineToolRunPlace(args: DynamicRecord): { runIn?: RoutineRunPlace } {
@@ -228,7 +257,7 @@ export function localTimezone(): string {
   }
 }
 
-const ROUTINE_LIST_INSTRUCTION_LIMIT = 1_000;
+const ROUTINE_LIST_INSTRUCTION_LIMIT = 250;
 
 export const ROUTINE_LIST_OMITTED_NOTE =
   "A routine with instructionLength and no instruction has a long instruction. To read or change it, call list_routines with its routineId: instruction in update_routine replaces the full saved text.";

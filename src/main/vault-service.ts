@@ -8,6 +8,7 @@ import {
   VAULT_NOTES_LIMIT,
   VAULT_PASSWORD_LIMIT,
   VAULT_TEXT_LIMIT,
+  type VaultCardAskReason,
   type VaultCardPayment,
   type VaultContactFields,
   type VaultImportResult,
@@ -260,6 +261,18 @@ function limitForAgent(card: StoredCard): { perPayment: number; perDay: number; 
 function fillApproved(card: StoredCard, page: string, frames: readonly string[]): boolean {
   const site = card.fillSites?.find((entry) => entry.page === page);
   return site !== undefined && frames.every((frame) => site.frames.includes(frame));
+}
+
+function askReason(
+  card: StoredCard,
+  { page, frames, amountCents, alreadyCharged }: Omit<VaultCardCharge, "ownerApproved">,
+): VaultCardAskReason | null {
+  const limit = checkVaultCardLimit({ limit: card.limit, spentTodayCents: spentToday(card) }, amountCents);
+  if (limit === "noLimit") return null;
+  const overLimit = !alreadyCharged && (limit === "overPayment" || limit === "overDay");
+  if (!card.fillSites?.some((entry) => entry.page === page)) return overLimit ? "newSiteOverLimit" : "newSite";
+  if (!fillApproved(card, page, frames)) return overLimit ? "newFormOverLimit" : "newForm";
+  return limit === "allowed" ? null : limit;
 }
 
 function summary(record: VaultRecord): VaultItemSummary[] {
@@ -805,6 +818,8 @@ export class VaultService {
             .apiKeys.filter((item) => item.agents === undefined)
             .map((item) => ({ name: item.name, value: item.key }))
         : [],
+    apiKeyAgentIds: () =>
+      this.#status === "ready" ? this.#store.read().apiKeys.flatMap((item) => item.agents ?? []) : [],
     hasCards: (agentId) =>
       this.#status === "ready" && this.#store.read().cards.some((item) => vaultItemAllows(item, agentId)),
     hasContacts: (agentId) =>
@@ -854,6 +869,11 @@ export class VaultService {
         : null;
     },
     chargeCard: (charge) => this.#chargeCard(charge),
+    cardAskReason: (charge) => {
+      if (this.#status !== "ready") return null;
+      const card = this.#forAgent(this.#store.read(), charge.agentId).cards.find((item) => item.id === charge.cardId);
+      return card ? askReason(card, charge) : null;
+    },
     holdCardPayment: (payment) => this.#holdCardPayment(payment),
     approveCardFill: (cardId, page, frames) => this.#approveCardFill(cardId, page, frames),
     save: (change, agent) => this.#agentSave(change, agent),
@@ -1018,7 +1038,7 @@ export class VaultService {
 
   #requireReady(): void {
     if (this.#status === "unavailable") refuse("error.vault.unavailable");
-    if (this.#status === "unreadable") refuse("error.vault.unreadable");
+    if (this.#status === "unreadable") refuse("error.vault.closed");
   }
 
   readonly #change = Effect.fn("VaultService.change")(function* (
@@ -1026,7 +1046,7 @@ export class VaultService {
     change: (record: VaultRecord) => VaultRecord,
   ) {
     if (this.#status === "unavailable") return yield* vaultError("error.vault.unavailable");
-    if (this.#status === "unreadable") return yield* vaultError("error.vault.unreadable");
+    if (this.#status === "unreadable") return yield* vaultError("error.vault.closed");
     const before = this.#store.read();
     const next = yield* this.#store.update(change);
     if (next === before) return;

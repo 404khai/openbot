@@ -6,6 +6,7 @@ import {
   type ConversationMessage,
   type ConversationSnapshot,
   type ConversationTurnTrace,
+  isAgentReport,
   isTeammateRequest,
   type QueueDelivery,
   ROUTINE_QUIET_ANSWER_ITEM_TYPE,
@@ -14,7 +15,7 @@ import {
 } from "@openbot/contracts/ipc";
 import { CLOSE_WAIT_TOOL } from "../agent-waits/agent-waits";
 import { piOpenBotToolName } from "../pi-mcp-names";
-import { bridgedToolName, getRecord, getString, type ThreadItem } from "../protocol";
+import { bridgedToolName, calledToolArguments, getRecord, getString, isRecord, type ThreadItem } from "../protocol";
 import { isNoUpdateCallText } from "./no-update-call-text";
 
 export const ROUTINE_NO_UPDATE_MARKER = "[[no-update]]";
@@ -125,7 +126,8 @@ export function isAcceptedFailureReport(item: ThreadItem): boolean {
 
 export function withdrawsFailureReport(item: ThreadItem): boolean {
   const args = getRecord(item, "arguments");
-  const toolArgs = bridgedToolName(item) === null ? args : getRecord(args, "arguments");
+  const raw = bridgedToolName(item) === null ? args : calledToolArguments(args);
+  const toolArgs = isRecord(raw) ? raw : null;
   return toolArgs?.withdraw === true;
 }
 
@@ -152,12 +154,8 @@ export function quietTeammateDelivery(delivery: QueueDelivery, followsUpOwnAnswe
   );
 }
 
-export function carriesResult(delivery: QueueDelivery): boolean {
-  return delivery.sender.kind === "agent" && delivery.expectsReply === false;
-}
-
 export function answeredRequestId(delivery: QueueDelivery): string | null {
-  return carriesResult(delivery) && delivery.replyToMessageId ? delivery.replyToMessageId : null;
+  return isAgentReport(delivery) && delivery.replyToMessageId ? delivery.replyToMessageId : null;
 }
 
 export function teammateRequest(delivery: QueueDelivery, followsUpOwnAnswer: FollowsUpOwnAnswer): boolean {

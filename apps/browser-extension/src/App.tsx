@@ -331,6 +331,7 @@ function ServerView(props: { session: ExtensionSession; onSignOut: () => void; o
       hostId: target.hostId,
       userId: props.session.user.id,
       capabilities: granted,
+      sidePanelOpenedAt: performance.timeOrigin,
       onPresence: setPresence,
     });
     const next = createWorkspace(current.request, granted, current.download, current.transcribe, {
@@ -683,6 +684,7 @@ function ServerView(props: { session: ExtensionSession; onSignOut: () => void; o
                       <Match when={current().state.chat}>
                         <ChatScreen
                           workspace={current()}
+                          serverId={view.hostId}
                           onBack={back}
                           onOpenSettings={(agentId) => setScreen({ kind: "agent-settings", agentId })}
                           onOpen={(agentId, taskId) => openAgent(agentId, taskId)}

@@ -320,7 +320,7 @@ export function createAgentThreadTabs(options: AgentThreadTabsOptions) {
       const request = messages.find((message) => message.routine?.runId === runId);
       if (request) return { taskId, messageId: request.id };
       const first = messages[0];
-      if (!first || first.createdAt < timestamp) return null;
+      if (!first || (first.sentAt ?? first.createdAt) < timestamp) return null;
       const older = tasks.olderMessages(taskId);
       if (older && !older.loading) return { agentId, taskId, before: first.id };
       return;
@@ -353,7 +353,9 @@ export function createAgentThreadTabs(options: AgentThreadTabsOptions) {
     else await restore(entry.agentId, entry.id);
     if (!messageId && scopeIsCurrent() && tasks.newerMessages(entry.id)) {
       const first = tasks.conversation(entry.id)?.messages[0];
-      if (!run || !first || first.createdAt < run.timestamp) await tasks.loadLatest(entry.agentId, entry.id);
+      const firstAt = first && (first.sentAt ?? first.createdAt);
+      if (!run || !firstAt || firstAt < run.timestamp || firstAt > new Date().toISOString())
+        await tasks.loadLatest(entry.agentId, entry.id);
     }
     if (!messageId && run && scopeIsCurrent()) {
       oldestRequested = undefined;
@@ -498,7 +500,12 @@ export function createAgentThreadTabs(options: AgentThreadTabsOptions) {
     return tasks.sendToTask(agentId, id, text, attachmentDraftIds, replyToMessageId);
   }
 
-  async function sendDraft(agentId: string, text: string, attachmentDraftIds: string[]): Promise<boolean> {
+  async function sendDraft(
+    agentId: string,
+    text: string,
+    attachmentDraftIds: string[],
+    onStarted?: (taskId: string) => void,
+  ): Promise<boolean> {
     const started = await tasks.startTask(
       agentId,
       text,
@@ -515,6 +522,7 @@ export function createAgentThreadTabs(options: AgentThreadTabsOptions) {
       return true;
     }
     seen.add(started.id);
+    onStarted?.(started.id);
     const stillOpen = activeId(agentId) === DRAFT_THREAD_ID;
     setDraft(agentId, false);
     writeTabs(agentId, {

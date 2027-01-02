@@ -32,6 +32,7 @@ interface Presence {
   tabs: ClientTab[];
   commands: readonly ClientBrowserAddedCommand[];
   order: number;
+  panelOpenedAt: number;
   expiry: ReturnType<typeof setTimeout>;
   reconnecting: ReturnType<typeof setTimeout> | null;
 }
@@ -88,6 +89,8 @@ export class ClientBrowserHub implements ClientBrowser {
       tabs: presence.tabs,
       commands: presence.commands ?? [],
       order: kept?.order ?? ++this.#order,
+      panelOpenedAt:
+        presence.sidePanelMs === undefined ? 0 : Math.max(kept?.panelOpenedAt ?? 0, Date.now() - presence.sidePanelMs),
       expiry,
       reconnecting: null,
     });
@@ -133,8 +136,9 @@ export class ClientBrowserHub implements ClientBrowser {
     return [...this.#drops.values()].some((drop) => drop.memberId === memberId && drop.until > Date.now());
   }
 
-  sentFromChrome(sessionId: string): boolean {
-    return this.shares(sessionId) || (this.#drops.get(sessionId)?.until ?? 0) > Date.now();
+  sentFromChrome(sessionId: string): string | null {
+    const shared = this.shares(sessionId) || (this.#drops.get(sessionId)?.until ?? 0) > Date.now();
+    return shared ? chromeKey(sessionId) : null;
   }
 
   shares(sessionId: string): boolean {
@@ -268,7 +272,7 @@ export class ClientBrowserHub implements ClientBrowser {
   #sessions(memberId: string): { sessionId: string; presence: Presence }[] {
     return [...this.#presence]
       .filter(([, presence]) => presence.memberId === memberId)
-      .sort(([, left], [, right]) => right.order - left.order)
+      .sort(([, left], [, right]) => right.panelOpenedAt - left.panelOpenedAt || right.order - left.order)
       .map(([sessionId, presence]) => ({ sessionId, presence }));
   }
 }

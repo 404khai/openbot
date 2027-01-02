@@ -105,11 +105,15 @@ export function agentAwaitingReplies(input: AgentAwaitingInput): AwaitingReplyIt
       if (reply) {
         shownReplies.add(reply.id);
         if (!thread || !endedWithoutResult(delivery.status)) {
-          const row = rowFor(delivery.recipientAgentId, "replied", id, reply);
+          const row = rowFor(delivery.recipientAgentId, replyState(reply), id, reply);
           rows.push(thread ? threadRow(row, delivery.recipientAgentId, thread) : row);
           continue;
         }
-      }
+      } else if (
+        delivery.status === "cancelled" &&
+        !input.agents.some((candidate) => candidate.id === delivery.recipientAgentId)
+      )
+        continue;
       if (thread) {
         const stopped = stoppedDelivery(delivery.status);
         const result = endedWithoutResult(delivery.status)
@@ -153,7 +157,7 @@ export function agentAwaitingReplies(input: AgentAwaitingInput): AwaitingReplyIt
   rows.push(...channelRequestRows(input.queue, null, input.agents));
   for (const reply of replies) {
     if (shownReplies.has(reply.id) || reply.sender.kind !== "agent") continue;
-    rows.push(rowFor(reply.sender.agentId, "replied", reply.id, reply));
+    rows.push(rowFor(reply.sender.agentId, replyState(reply), reply.id, reply));
   }
   return rows;
 }
@@ -193,7 +197,7 @@ export function teammateThreadResults(
     if (!endedWithoutResult(delivery.status)) answered.set(exchange.messageId, delivery.recipientAgentId);
   }
   const sent = (
-    message: Pick<ConversationMessage, "id" | "text" | "attachments" | "createdAt">,
+    message: Pick<ConversationMessage, "id" | "text" | "attachments" | "createdAt" | "sentAt">,
     requestId: string,
     teammateId: string,
   ): ConversationMessage => ({
@@ -203,6 +207,7 @@ export function teammateThreadResults(
     text: message.text,
     attachments: message.attachments,
     createdAt: message.createdAt,
+    ...(message.sentAt === undefined ? {} : { sentAt: message.sentAt }),
     status: "completed",
     itemType: AGENT_EXCHANGE_ITEM_TYPE,
     exchange: {
@@ -215,12 +220,13 @@ export function teammateThreadResults(
       deliveries: [{ id: message.id, recipientAgentId: leadId, status: "completed", position: null, error: null }],
     },
   });
-  const received = messages.flatMap(({ id, body, attachments, exchange, actionMarker }) => {
+  const received = messages.flatMap(({ id, body, attachments, exchange, actionMarker, createdAt, sentAt }) => {
     const requestId = exchange?.direction === "incoming" ? exchange.replyToMessageId : null;
     const teammateId = requestId ? answered.get(requestId) : undefined;
     if (!requestId || !teammateId || exchange?.senderAgentId !== teammateId || actionMarker?.kind !== "agent-message")
       return [];
-    return [sent({ id, text: body, attachments, createdAt: actionMarker.timestamp }, requestId, teammateId)];
+    const order = createdAt ?? actionMarker.timestamp;
+    return [sent({ id, text: body, attachments, createdAt: order, sentAt }, requestId, teammateId)];
   });
   const queued = (queue?.deliveries ?? []).flatMap((delivery) => {
     const requestId = isQueuedAgentReply(delivery) ? delivery.replyToMessageId : null;
@@ -302,8 +308,13 @@ function deliveryState(status: QueueDelivery["status"]): Exclude<AwaitingReplySt
   if (status === "queued") return "asked";
   if (status === "starting" || status === "running") return "working";
   if (status === "cancelled") return "stopped";
-  if (status === "failed" || status === "interrupted") return "failed";
+  if (status === "failed") return "failed";
+  if (status === "interrupted") return "interrupted";
   return null;
+}
+
+function replyState(reply: QueueDelivery): AwaitingReplyState {
+  return (reply.requestOutcome && deliveryState(reply.requestOutcome)) ?? "replied";
 }
 
 export interface ChannelAwaitingInput {

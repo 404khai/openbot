@@ -1,5 +1,6 @@
 import { agentProviderName } from "@openbot/contracts/agent-providers";
 import type {
+  AccountModelAccessPrograms,
   AgentBackupModelChoice,
   AgentBackupModels,
   AgentModelChoice,
@@ -9,15 +10,18 @@ import type {
   AgentReasoningEffort,
   AgentSummary,
   CustomProviderHarness,
+  CyberAccessProgram,
   ProviderAccountStatus,
   UpdateAgentInput,
 } from "@openbot/contracts/ipc";
 import {
   AGENT_PROVIDERS,
+  accountModelAccessPrograms,
   composedCustomModelId,
   DEFAULT_PROVIDER_ACCOUNT_ID,
   defaultProviderModel,
   firstChatModel,
+  hasDaybreakAccessProgram,
   sameAgentModelChoice,
   withAgentBackupSwitchPercent,
   workspaceAccessEnforced,
@@ -46,7 +50,7 @@ function providerDefault(
   models: AgentModelOption[],
   hiddenModels?: HiddenModels,
 ): AgentModelOption | null {
-  const own = models.filter((model) => model.provider === provider);
+  const own = models.filter((model) => model.provider === provider && model.listing !== "kept");
   const hidden = hiddenModels?.(provider);
   const shown = hidden ? own.filter((model) => !hidden.has(model.id)) : own;
   return preferredDefault(provider, shown) ?? preferredDefault(provider, own);
@@ -64,16 +68,24 @@ interface ProviderModels {
   models: ToolModel[];
   omittedModels?: number;
   turnedOffModels?: TurnedOffModels;
+  turnedOffInUse?: TurnedOffModels;
   accountsNote?: string;
   accounts?: (Pick<ProviderAccountStatus, "id" | "label" | "state"> & {
     models?: ToolModel[];
+    modelAccessPrograms?: AccountModelAccessPrograms[];
     modelsNotRead?: true;
+    missingModels?: string[];
   })[];
   noMatchReason?: string;
 }
 
 type ToolModel = Pick<AgentModelOption, "id" | "name"> &
-  Partial<Pick<AgentModelOption, "defaultReasoningEffort" | "supportedReasoningEfforts" | "reasoningEffortsPending">>;
+  Partial<
+    Pick<
+      AgentModelOption,
+      "defaultReasoningEffort" | "supportedReasoningEfforts" | "reasoningEffortsPending" | "cyberAccessPrograms"
+    >
+  >;
 
 function toolModel(model: AgentModelOption): ToolModel {
   return {
@@ -84,12 +96,18 @@ function toolModel(model: AgentModelOption): ToolModel {
       ? {}
       : {
           defaultReasoningEffort: model.defaultReasoningEffort,
-          supportedReasoningEfforts: model.supportedReasoningEfforts,
+          ...(model.supportedReasoningEfforts.length > 0
+            ? { supportedReasoningEfforts: model.supportedReasoningEfforts }
+            : {}),
         }),
+    ...(hasDaybreakAccessProgram(model.cyberAccessPrograms) ? { cyberAccessPrograms: model.cyberAccessPrograms } : {}),
   };
 }
 
-export type ProviderStatusRow = Pick<AgentProviderStatus, "id" | "off" | "state" | "message" | "lastError">;
+export type ProviderStatusRow = Pick<
+  AgentProviderStatus,
+  "id" | "off" | "state" | "message" | "lastError" | "accountPool"
+>;
 
 export function providerCanRun(provider: AgentProvider, statuses: readonly ProviderStatusRow[]): boolean {
   const row = statuses.find((candidate) => candidate.id === provider);
@@ -169,17 +187,17 @@ const FIX_IN = "Server settings > Providers";
 
 function emptyCatalogMessage(provider: AgentProvider): string {
   if (provider === "muse")
-    return "Muse Code is signed in, but Muse Code sent no models for this account. Muse Code may not be available in the country where this agent runs, or this account may have no access to Muse Code models. The provider settings cannot fix this. Choose a model from another provider.";
-  return `${agentProviderName(provider)} is ready, but it lists no models now. Choose a model from another provider.`;
+    return "Muse Code is signed in but returned no models (may be unavailable in this country or account; provider settings cannot fix this). Choose another provider.";
+  return `${agentProviderName(provider)} is ready but lists no models. Choose another provider.`;
 }
 
 const SHORT_LIST_LENGTH = 8;
 const QUERY_RESULT_LIMIT = 20;
 const OPENROUTER_NO_MATCH_REASON =
-  "OpenRouter lists only the models that are in Pi's model catalog and that the key's account on openrouter.ai allows. A model that is new on OpenRouter shows only after Pi adds it to its catalog, often after a few days; a change on openrouter.ai does not add it sooner. The privacy, provider and guardrail settings of the account on openrouter.ai can also hide a model; the user changes them on openrouter.ai. To use a missing model now, the user adds it with Add custom provider in the Providers settings, with the base URL https://openrouter.ai/api/v1, the OpenRouter key and the model ID.";
+  "OpenRouter shows only models in Pi's catalog allowed by the openrouter.ai key (new models lag Pi updates; openrouter.ai privacy/provider/guardrail settings can hide models). Workaround: Providers settings > Add custom provider with base URL https://openrouter.ai/api/v1, OpenRouter key, and model ID.";
 
 const ACCOUNTS_NOTE =
-  "The provider's own list is the list of the default account. The models of another account are only the models that this list does not have. That account can also have models of the provider's own list, but this answer does not show which ones. modelsNotRead: OpenBot has no model list of the account yet.";
+  "Provider models are the default account's. Other accounts list only extra models (they share the default list minus missingModels). modelsNotRead: not fetched yet.";
 
 export interface ListModelsRequest {
   provider?: AgentProvider | undefined;
@@ -207,6 +225,13 @@ function turnedOffModels(provider: AgentProvider, off: readonly AgentModelOption
   };
 }
 
+function turnedOffInUseModels(provider: AgentProvider, off: readonly AgentModelOption[]): TurnedOffModels {
+  return {
+    models: off.map((model) => model.id),
+    reason: `Turned off but in use (shown only where selected; unavailable as backup). Admin can enable in ${FIX_IN} > ${agentProviderName(provider)} > Models.`,
+  };
+}
+
 export interface ListedCustomEndpoint {
   id: string;
   name: string;
@@ -229,6 +254,7 @@ interface CustomEndpointModels {
   models: string[];
   omittedModels?: number;
   turnedOffModels?: TurnedOffModels;
+  turnedOffInUse?: TurnedOffModels;
   message?: string;
 }
 
@@ -286,6 +312,7 @@ function customEndpointModels(
   statuses: readonly ProviderStatusRow[],
   words: readonly string[],
   turnedOff: (model: AgentModelOption) => boolean,
+  offInUse: (model: AgentModelOption) => boolean,
 ): CustomEndpointModels[] {
   return endpoints.flatMap((endpoint) => {
     const runner = agentProviderName(endpoint.provider);
@@ -297,11 +324,12 @@ function customEndpointModels(
     const off = all.filter((model) => turnedOff(model) && (words.length === 0 || matchesQuery(model, words)));
     const matching = words.length > 0 ? own.filter((model) => matchesQuery(model, words)) : own;
     const listed = matching.slice(0, SHORT_LIST_LENGTH).map((model) => model.id);
+    const usedOff = matching.filter(offInUse);
     let message: string | undefined;
-    if (!canRun) message = `${runner} runs this endpoint and cannot run now. The user fixes it in ${FIX_IN}.`;
+    if (!canRun) message = `${runner} runs this endpoint and cannot run now. Fix in ${FIX_IN}.`;
     else if (endpoint.loading) message = endpointWaitText(endpoint);
     else if (all.length === 0)
-      message = `${runner} lists no model of this endpoint. The user checks it in ${CUSTOM_PROVIDER_SETTINGS}.`;
+      message = `${runner} lists no model for this endpoint. Check ${CUSTOM_PROVIDER_SETTINGS}.`;
     if (listed.length === 0 && message === undefined && off.length === 0) return [];
     return {
       id: endpoint.id,
@@ -310,6 +338,7 @@ function customEndpointModels(
       models: listed,
       ...(matching.length > listed.length ? { omittedModels: matching.length - listed.length } : {}),
       ...(off.length > 0 ? { turnedOffModels: turnedOffModels(endpoint.provider, off) } : {}),
+      ...(usedOff.length > 0 ? { turnedOffInUse: turnedOffInUseModels(endpoint.provider, usedOff) } : {}),
       ...(message === undefined ? {} : { message }),
     };
   });
@@ -350,15 +379,18 @@ export function listModelsPayload(
   const words = request.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
   let resultRoom = QUERY_RESULT_LIMIT;
   const inUseKeys = new Set((request.inUse ?? []).map((choice) => `${choice.provider}\u0000${choice.model}`));
-  const turnedOff = (model: AgentModelOption) =>
-    request.hiddenModels?.(model.provider)?.has(model.id) === true &&
-    !inUseKeys.has(`${model.provider}\u0000${model.id}`);
+  const hidden = (model: AgentModelOption) => request.hiddenModels?.(model.provider)?.has(model.id) === true;
+  const used = (model: AgentModelOption) => inUseKeys.has(`${model.provider}\u0000${model.id}`);
+  const turnedOff = (model: AgentModelOption) => hidden(model) && !used(model);
+  const offInUse = (model: AgentModelOption) => model.listing !== "kept" && hidden(model) && used(model);
   const providers = AGENT_PROVIDERS.filter((id) => request.provider === undefined || id === request.provider).flatMap(
     (id) => {
       const fallback = providerDefault(id, models, request.hiddenModels);
       if (!fallback || !providerCanRun(id, statuses)) return [];
       const inUse = (request.inUse ?? []).filter((choice) => choice.provider === id).map((choice) => choice.model);
-      const own = models.filter((model) => model.provider === id && !turnedOff(model));
+      const own = models.filter(
+        (model) => model.provider === id && !turnedOff(model) && (model.listing !== "kept" || inUse.includes(model.id)),
+      );
       const candidates = words.length > 0 ? own.filter((model) => matchesQuery(model, words)) : own;
       let listed: AgentModelOption[];
       if (words.length > 0) {
@@ -368,9 +400,14 @@ export function listModelsPayload(
         listed = shortList(own, new Set([fallback.id, ...inUse]));
       }
       const omitted = candidates.length - listed.length;
+      const usedOff = listed.filter(offInUse);
       const rows = accounts(id);
       const off = models.filter(
-        (model) => model.provider === id && turnedOff(model) && (words.length === 0 || matchesQuery(model, words)),
+        (model) =>
+          model.provider === id &&
+          model.listing !== "kept" &&
+          turnedOff(model) &&
+          (words.length === 0 || matchesQuery(model, words)),
       );
       return [
         {
@@ -379,22 +416,29 @@ export function listModelsPayload(
           models: listed.map(toolModel),
           ...(omitted > 0 ? { omittedModels: omitted } : {}),
           ...(off.length > 0 ? { turnedOffModels: turnedOffModels(id, off) } : {}),
+          ...(usedOff.length > 0 ? { turnedOffInUse: turnedOffInUseModels(id, usedOff) } : {}),
           ...(id === "openrouter" && words.length > 0 && candidates.length === 0
             ? { noMatchReason: OPENROUTER_NO_MATCH_REASON }
             : {}),
-          ...(rows
+          ...(rows && rows.length > 0
             ? {
                 ...(rows.length > 1 ? { accountsNote: ACCOUNTS_NOTE } : {}),
                 accounts: rows.map((account) => {
                   const extra = (account.models ?? []).filter(
                     (model) => words.length === 0 || matchesQuery(model, words),
                   );
+                  const accessPrograms = (account.modelAccessPrograms ?? []).filter((entry) =>
+                    listed.some((model) => model.id === entry.id),
+                  );
+                  const missing = (account.missingModels ?? []).filter((id) => listed.some((model) => model.id === id));
                   return {
                     id: account.id,
                     label: account.label,
                     state: account.state,
                     ...(account.usesApiKey ? { usesApiKey: true } : {}),
                     ...(extra.length > 0 ? { models: extra.map(toolModel) } : {}),
+                    ...(accessPrograms.length > 0 ? { modelAccessPrograms: accessPrograms } : {}),
+                    ...(missing.length > 0 ? { missingModels: missing } : {}),
                     ...(account.id !== DEFAULT_PROVIDER_ACCOUNT_ID && !account.models
                       ? { modelsNotRead: true as const }
                       : {}),
@@ -433,6 +477,7 @@ export function listModelsPayload(
     statuses,
     words,
     turnedOff,
+    offInUse,
   );
   return {
     preferredProvider,
@@ -477,6 +522,18 @@ function listedAccountId(
   if (provider !== "claude" || accountId !== CLAUDE_API_KEY_ACCOUNT_ID || !rows) return accountId;
   if (rows.some((account) => account.id === accountId)) return accountId;
   return rows.find((account) => account.id === DEFAULT_PROVIDER_ACCOUNT_ID && account.usesApiKey)?.id ?? accountId;
+}
+
+export function requireListedAccount(
+  provider: AgentProvider,
+  accountId: string,
+  rows: readonly ProviderAccountStatus[] | undefined,
+): string {
+  const listedId = listedAccountId(provider, accountId, rows);
+  if (listedId === DEFAULT_PROVIDER_ACCOUNT_ID || rows?.some((account) => account.id === listedId)) return listedId;
+  throw new AgentSettingsRefused(
+    sourceText("error.provider.accountNotFound", { provider: agentProviderName(provider) }),
+  );
 }
 
 export function providerAccountIdForEmail(rows: readonly ProviderAccountStatus[] | undefined, email: string): string {
@@ -610,7 +667,7 @@ export function ownBackupNote(own: AgentModelChoice, returnsToOwn: boolean): str
 
 function modelList(models: AgentModelOption[], provider?: AgentProvider, hiddenModels?: HiddenModels): string {
   const ids = (id: AgentProvider) => {
-    const own = models.filter((model) => model.provider === id);
+    const own = models.filter((model) => model.provider === id && model.listing !== "kept");
     const fallback = providerDefault(id, models, hiddenModels);
     const listed = shortList(own, new Set(fallback ? [fallback.id] : [])).map((model) => model.id);
     return [...listed, ...(listed.length < own.length ? ["…"] : [])].join(", ");
@@ -707,6 +764,52 @@ export function agentReasoningEffort(
 ): { reasoningEffort?: AgentReasoningEffort } {
   const model = models.find((candidate) => candidate.provider === agent.provider && candidate.id === agent.model);
   return model?.reasoningEffortConfigurable === false ? {} : { reasoningEffort: agent.reasoningEffort };
+}
+
+function allowedCyberAccessPrograms(
+  choice: { provider: AgentSummary["provider"]; model: string; providerAccountId?: string | undefined },
+  models: readonly AgentModelOption[],
+  accounts: readonly ProviderAccountStatus[] | undefined,
+): CyberAccessProgram[] | undefined {
+  if (choice.provider !== "codex") return undefined;
+  const accountId = choice.providerAccountId;
+  if (accountId && accountId !== DEFAULT_PROVIDER_ACCOUNT_ID) {
+    const entry = accountModelAccessPrograms(accounts, accountId, choice.model);
+    return hasDaybreakAccessProgram(entry?.cyberAccessPrograms) ? entry?.cyberAccessPrograms : undefined;
+  }
+  const model = models.find((candidate) => candidate.provider === "codex" && candidate.id === choice.model);
+  return hasDaybreakAccessProgram(model?.cyberAccessPrograms) ? model?.cyberAccessPrograms : undefined;
+}
+
+export function agentCyberAccess(
+  agent: Pick<AgentSummary, "provider" | "model" | "providerAccountId" | "cyberAccessProgram">,
+  models: readonly AgentModelOption[],
+  accounts: readonly ProviderAccountStatus[] | undefined,
+): { cyberAccessProgram?: CyberAccessProgram; availableCyberAccessPrograms?: CyberAccessProgram[] } {
+  const allowed = allowedCyberAccessPrograms(agent, models, accounts);
+  if (!allowed && !agent.cyberAccessProgram) return {};
+  const effective: CyberAccessProgram =
+    agent.cyberAccessProgram && allowed?.includes(agent.cyberAccessProgram) ? agent.cyberAccessProgram : "standard";
+  return {
+    cyberAccessProgram: effective,
+    ...(allowed ? { availableCyberAccessPrograms: allowed } : {}),
+  };
+}
+
+export function requireAllowedCyberAccessProgram(
+  program: CyberAccessProgram | undefined,
+  choice: { provider: AgentSummary["provider"]; model: string; providerAccountId?: string | undefined },
+  models: readonly AgentModelOption[],
+  accounts: readonly ProviderAccountStatus[] | undefined,
+): void {
+  if (program === undefined || program === "standard") return;
+  if (choice.provider !== "codex") {
+    throw new AgentSettingsRefused("Only ChatGPT (Codex) agents support Daybreak.");
+  }
+  const allowed = allowedCyberAccessPrograms(choice, models, accounts);
+  if (!allowed?.includes(program)) {
+    throw new AgentSettingsRefused("This account and model do not offer that Daybreak option.");
+  }
 }
 
 function ownProviderFirst(models: AgentModelOption[], provider: AgentProvider): AgentModelOption[] {
